@@ -1100,6 +1100,7 @@
               <div class="flex-1 min-w-[200px]">
                 <p class="text-xs font-bold text-cyan-300">🖥️ Modo Doble Pantalla Sin OBS (Espejo Grande + Táctil 15"-24")</p>
                 <p class="text-[11px] text-neutral-400">Solo el Espejo abre la cámara física y envía vista previa + las 3 fotos a esta pantalla táctil.</p>
+                <p id="dual-sync-status" class="text-[11px] text-neutral-400 mt-1 font-semibold">⚪ Pantalla Espejo no conectada todavía.</p>
               </div>
               <button type="button" id="open-mirror-window-btn" class="bg-cyan-500 hover:bg-cyan-400 text-black text-xs font-black px-3.5 py-2 rounded-xl transition shrink-0">
                 🪟 Abrir Pantalla Espejo
@@ -1911,6 +1912,7 @@
     const cloudinaryPresetInput = document.getElementById('cloudinary-preset-input');
     const localFolderStatus = document.getElementById('local-folder-status');
     const dualMirrorCameraCheckbox = document.getElementById('dual-mirror-camera-checkbox');
+    const dualSyncStatus = document.getElementById('dual-sync-status');
     const paperCountInput = document.getElementById('paper-count-input');
     const printsUsedStat = document.getElementById('prints-used-stat');
 
@@ -1956,14 +1958,16 @@
     let mirrorPreviewInterval = null;
     let pendingRemoteCaptureResolvers = {};
     let isRemoteDualConnected = false;
+    let mirrorWindowRef = null;
+    const processedSyncIds = new Set();
 
-    // Modo Doble Pantalla (BroadcastChannel para sincronizar Espejo + Kiosco Táctil)
+    // Modo Doble Pantalla (Triple canal: postMessage directo + BroadcastChannel + localStorage)
     const urlParams = new URLSearchParams(window.location.search);
     const isMirrorDisplayRole = urlParams.get('role') === 'mirror';
     let dualChannel = null;
     try {
       if (typeof BroadcastChannel !== 'undefined') {
-        dualChannel = new BroadcastChannel('mirror_booth_dual_sync_v1');
+        dualChannel = new BroadcastChannel('mirror_booth_dual_sync_v2');
       }
     } catch (e) {}
 
@@ -2078,11 +2082,81 @@
       return [settingsModal, qrModal, galleryModal, boomerangModal, pinModal, printModal, videoPreviewModal, photoLightboxModal].some(m => !m.classList.contains('hidden'));
     }
 
-    function sendDualSync(type, payload = {}) {
-      if (!dualChannel) return;
+    function updateDualSyncStatusUI(connected, detailText = '') {
+      isRemoteDualConnected = connected;
+      if (dualSyncStatus) {
+        if (connected) {
+          dualSyncStatus.textContent = detailText || '🟢 Espejo Grande conectado y sincronizado ✅';
+          dualSyncStatus.className = 'text-[11px] text-emerald-400 mt-1 font-bold';
+        } else {
+          dualSyncStatus.textContent = detailText || '⚪ Pantalla Espejo no conectada todavía.';
+          dualSyncStatus.className = 'text-[11px] text-neutral-400 mt-1 font-semibold';
+        }
+      }
+      if (isMirrorDisplayRole && dualRoleBadge) {
+        dualRoleBadge.textContent = connected
+          ? '🪞 Espejo Sincronizado ✅'
+          : '🪞 Esperando Pantalla de Control...';
+      }
+    }
+
+    function sendDualSync(type, payload = {}, options = {}) {
+      const msg = {
+        __mirrorBoothSync: true,
+        msgId: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        type,
+        payload,
+        sender: isMirrorDisplayRole ? 'mirror' : 'touch'
+      };
+
+      // Canal 1: Conexión directa entre ventanas (funciona incluso con archivos locales file:///)
       try {
-        dualChannel.postMessage({ type, payload, sender: isMirrorDisplayRole ? 'mirror' : 'touch' });
+        if (isMirrorDisplayRole && window.opener && !window.opener.closed) {
+          window.opener.postMessage(msg, '*');
+        } else if (!isMirrorDisplayRole && mirrorWindowRef && !mirrorWindowRef.closed) {
+          mirrorWindowRef.postMessage(msg, '*');
+        }
       } catch (e) {}
+
+      // Canal 2: BroadcastChannel (pestañas separadas en http://localhost o https://)
+      if (dualChannel) {
+        try {
+          dualChannel.postMessage(msg);
+        } catch (e) {}
+      }
+
+      // Canal 3: Respaldo por evento storage para mensajes ligeros de control
+      if (!options.heavy) {
+        try {
+          localStorage.setItem('mirrorBoothDualMsg_v2', JSON.stringify(msg));
+        } catch (e) {}
+      }
+    }
+
+    function broadcastFullConfigToMirror() {
+      if (isMirrorDisplayRole) return;
+      sendDualSync('syncConfig', {
+        theme: themeSelect.value,
+        attractStyle: attractStyleSelect.value,
+        badge: welcomeBadgeInput.value,
+        cta: welcomeCtaInput.value,
+        title: eventTitleInput.value,
+        subtitle: eventSubtitleInput.value,
+        note: welcomeNoteInput.value,
+        bgOpacity: bgOpacitySlider.value,
+        mirror: mirrorCheckbox.checked,
+        aiFraming: aiFramingCheckbox.checked,
+        aiHud: aiHudCheckbox.checked,
+        confettiEnabled: confettiCheckbox.checked,
+        ringLight: ringLightMode,
+        filterId: currentLiveFilterId,
+        arPropId: currentArPropId,
+        sceneId: currentSceneId,
+        deviceId: cameraSelect.value || preferredCameraId || '',
+        cameraLabel: preferredCameraLabel || '',
+        customBgDataUrl: customBgDataUrl || null,
+        customLogoDataUrl: customLogoDataUrl || null
+      }, { heavy: Boolean(customBgDataUrl || customLogoDataUrl) });
     }
 
     function generateUniqueSessionCode() {
@@ -2528,7 +2602,69 @@
         updatePrintButtonUI();
         syncCurrentSessionToGallery();
       }
+
+      if (!isMirrorDisplayRole && isRemoteDualConnected) {
+        broadcastFullConfigToMirror();
+      }
     }
+
+    // =========================================================================
+    // 6. PARTÍCULAS BRILLANTES EN PANTALLA DE INICIO
+    // =========================================================================
+    function resizeSparklesCanvas() {
+      if (!sparklesCanvas) return;
+      sparklesCanvas.width = window.innerWidth;
+      sparklesCanvas.height = window.innerHeight;
+    }
+
+    function initSparkles() {
+      resizeSparklesCanvas();
+      sparkles = [];
+      for (let i = 0; i < 42; i++) {
+        sparkles.push({
+          x: Math.random() * sparklesCanvas.width,
+          y: Math.random() * sparklesCanvas.height,
+          r: Math.random() * 2.6 + 0.8,
+          vy: -(Math.random() * 0.45 + 0.15),
+          vx: (Math.random() - 0.5) * 0.25,
+          alpha: Math.random() * 0.7 + 0.2,
+          dir: Math.random() > 0.5 ? 0.012 : -0.012
+        });
+      }
+    }
+
+    function animateSparkles() {
+      if (sparklesCanvas && !attractScreen.classList.contains('hidden')) {
+        spCtx.clearRect(0, 0, sparklesCanvas.width, sparklesCanvas.height);
+        const theme = THEMES[themeSelect.value] || THEMES.gold;
+        sparkles.forEach(p => {
+          p.x += p.vx;
+          p.y += p.vy;
+          p.alpha += p.dir;
+          if (p.alpha > 0.9 || p.alpha < 0.12) p.dir *= -1;
+          if (p.y < -10) {
+            p.y = sparklesCanvas.height + 10;
+            p.x = Math.random() * sparklesCanvas.width;
+          }
+          spCtx.beginPath();
+          spCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+          spCtx.fillStyle = theme.particleColor;
+          spCtx.globalAlpha = Math.max(0, Math.min(1, p.alpha));
+          spCtx.fill();
+        });
+        spCtx.globalAlpha = 1;
+      }
+      requestAnimationFrame(animateSparkles);
+    }
+
+    window.addEventListener('resize', () => {
+      resizeSparklesCanvas();
+      if (isCameraActive) {
+        aiHudCanvas.width = cameraScreen.clientWidth;
+        aiHudCanvas.height = cameraScreen.clientHeight;
+        refreshLiveSceneCanvas();
+      }
+    });
 
     // =========================================================================
     // 7. GESTIÓN DE CÁMARA (PC PRINCIPAL + EXTERNA USB/DSLR) E IA FACIAL
@@ -3581,6 +3717,18 @@
       switchScreen(cameraScreen);
 
       const useRemoteMirrorCamera = !isMirrorDisplayRole && dualMirrorCameraCheckbox.checked;
+      const mirrorCameraPayload = {
+        mode: 'photo',
+        filterId: currentLiveFilterId,
+        arPropId: currentArPropId,
+        sceneId: currentSceneId,
+        deviceId: cameraSelect.value || preferredCameraId || '',
+        cameraLabel: preferredCameraLabel || '',
+        mirror: mirrorCheckbox.checked,
+        ringLight: ringLightMode,
+        useMirrorCamera: useRemoteMirrorCamera
+      };
+
       if (useRemoteMirrorCamera) {
         stopVideoStream();
         stopLiveAiTracking();
@@ -3590,14 +3738,14 @@
         aiStatusText.textContent = isRemoteDualConnected
           ? '🪞 Cámara activa en Espejo Grande'
           : '🪞 Esperando ventana del Espejo...';
-        sendDualSync('cameraOpen', { mode: 'photo', filterId: currentLiveFilterId, arPropId: currentArPropId, sceneId: currentSceneId });
+        sendDualSync('cameraOpen', mirrorCameraPayload);
       } else {
         dualRemotePreview.classList.add('hidden');
         video.classList.remove('hidden');
         await startVideoStream();
         refreshLiveSceneCanvas();
         startLiveAiTracking();
-        sendDualSync('cameraOpen', { mode: 'photo' });
+        sendDualSync('cameraOpen', mirrorCameraPayload);
       }
     }
 
@@ -5108,6 +5256,13 @@
       showToast(autoSequenceMode ? 'Modo automático: 3 fotos seguidas 🔁' : 'Modo 1 por 1: puedes cambiar de filtro en cada foto 👆');
     });
 
+    ringLightBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const order = ['off', 'warm', 'cool', 'neon'];
+      const next = order[(order.indexOf(ringLightMode) + 1) % order.length];
+      applyRingLightMode(next);
+    });
+
     document.getElementById('cancel-session-btn').addEventListener('click', (e) => {
       e.stopPropagation();
       stopVideoGreetingRecording();
@@ -5640,12 +5795,23 @@
     });
 
     document.getElementById('open-mirror-window-btn').addEventListener('click', () => {
-      const mirrorUrl = `${window.location.href.split('?')[0]}?role=mirror`;
+      let mirrorUrl = '';
+      try {
+        const u = new URL(window.location.href);
+        u.searchParams.set('role', 'mirror');
+        mirrorUrl = u.toString();
+      } catch (e) {
+        mirrorUrl = `${window.location.href.split('#')[0].split('?')[0]}?role=mirror`;
+      }
       const win = window.open(mirrorUrl, 'MirrorDisplayWindow', 'width=1080,height=1920');
       if (win) {
+        mirrorWindowRef = win;
         dualMirrorCameraCheckbox.checked = true;
         saveSettingsToStorage();
-        showToast('🪞 Ventana del Espejo abierta (cámara solo en Espejo, sin OBS). Arrástrala al monitor grande y presiona F11.', 5000);
+        updateDualSyncStatusUI(false, '⏳ Conectando con la Pantalla Espejo...');
+        setTimeout(() => sendDualSync('ping', {}), 500);
+        setTimeout(() => sendDualSync('ping', {}), 1500);
+        showToast('🪞 Ventana del Espejo abierta. Arrástrala al monitor grande y presiona F11.', 5000);
       } else {
         showToast('Permite ventanas emergentes o abre este enlace en el otro monitor con ?role=mirror', 4500);
       }
@@ -5691,7 +5857,7 @@
             frame,
             aiText: aiStatusText.textContent,
             faceCount: lastDetectedFaces.length
-          });
+          }, { heavy: true });
         } catch (e) {}
       }, 170);
     }
@@ -5700,6 +5866,210 @@
       if (mirrorPreviewInterval) {
         clearInterval(mirrorPreviewInterval);
         mirrorPreviewInterval = null;
+      }
+    }
+
+    async function handleIncomingDualMessage(msg) {
+      if (!msg || !msg.__mirrorBoothSync) return;
+      if (msg.msgId) {
+        if (processedSyncIds.has(msg.msgId)) return;
+        processedSyncIds.add(msg.msgId);
+        if (processedSyncIds.size > 150) {
+          const firstKey = processedSyncIds.values().next().value;
+          processedSyncIds.delete(firstKey);
+        }
+      }
+
+      const { type, payload, sender } = msg;
+
+      // Mensajes recibidos por la Pantalla Táctil (Controlador) desde el Espejo
+      if (!isMirrorDisplayRole && sender === 'mirror') {
+        if (type === 'mirrorReady') {
+          const wasConnected = isRemoteDualConnected;
+          updateDualSyncStatusUI(true);
+          sendDualSync('touchAck', {});
+          broadcastFullConfigToMirror();
+          if (!wasConnected) {
+            showToast('🪞 Pantalla Espejo sincronizada ✅', 2600);
+          }
+          if (isCameraActive && !isVideoGreetingMode) {
+            aiStatusText.textContent = '🪞 Espejo conectado y cámara lista ✅';
+            sendDualSync('cameraOpen', {
+              mode: 'photo',
+              filterId: currentLiveFilterId,
+              arPropId: currentArPropId,
+              sceneId: currentSceneId,
+              deviceId: cameraSelect.value || preferredCameraId || '',
+              cameraLabel: preferredCameraLabel || '',
+              mirror: mirrorCheckbox.checked,
+              ringLight: ringLightMode,
+              useMirrorCamera: dualMirrorCameraCheckbox.checked
+            });
+          }
+        } else if (type === 'previewFrame') {
+          if (!isRemoteDualConnected) updateDualSyncStatusUI(true);
+          if (dualRemotePreview && !dualRemotePreview.classList.contains('hidden')) {
+            dualRemotePreview.src = payload.frame;
+          }
+          if (payload.aiText) aiStatusText.textContent = payload.aiText;
+          if (payload.faceCount && payload.faceCount > sessionMaxFacesDetected) {
+            sessionMaxFacesDetected = payload.faceCount;
+          }
+        } else if (type === 'captureResponse' && payload.reqId && pendingRemoteCaptureResolvers[payload.reqId]) {
+          pendingRemoteCaptureResolvers[payload.reqId](payload);
+        }
+        return;
+      }
+
+      // Mensajes recibidos por la Pantalla Espejo (?role=mirror) desde la Pantalla Táctil
+      if (isMirrorDisplayRole && sender === 'touch') {
+        if (type === 'ping') {
+          updateDualSyncStatusUI(true);
+          sendDualSync('mirrorReady', {});
+        } else if (type === 'touchAck') {
+          updateDualSyncStatusUI(true);
+        } else if (type === 'syncConfig') {
+          updateDualSyncStatusUI(true);
+          if (payload.theme && THEMES[payload.theme]) themeSelect.value = payload.theme;
+          if (payload.attractStyle) attractStyleSelect.value = payload.attractStyle;
+          if (typeof payload.badge === 'string') welcomeBadgeInput.value = payload.badge;
+          if (typeof payload.cta === 'string') welcomeCtaInput.value = payload.cta;
+          if (typeof payload.title === 'string') eventTitleInput.value = payload.title;
+          if (typeof payload.subtitle === 'string') eventSubtitleInput.value = payload.subtitle;
+          if (typeof payload.note === 'string') welcomeNoteInput.value = payload.note;
+          if (payload.bgOpacity) bgOpacitySlider.value = payload.bgOpacity;
+          if (typeof payload.mirror === 'boolean') mirrorCheckbox.checked = payload.mirror;
+          if (typeof payload.aiFraming === 'boolean') aiFramingCheckbox.checked = payload.aiFraming;
+          if (typeof payload.aiHud === 'boolean') aiHudCheckbox.checked = payload.aiHud;
+          if (typeof payload.confettiEnabled === 'boolean') confettiCheckbox.checked = payload.confettiEnabled;
+          if (typeof payload.deviceId === 'string') preferredCameraId = payload.deviceId;
+          if (typeof payload.cameraLabel === 'string') preferredCameraLabel = payload.cameraLabel;
+          if (payload.customBgDataUrl !== undefined) customBgDataUrl = payload.customBgDataUrl;
+          if (payload.customLogoDataUrl !== undefined) customLogoDataUrl = payload.customLogoDataUrl;
+          if (payload.filterId) {
+            currentLiveFilterId = payload.filterId;
+            video.style.filter = getFilterCss(currentLiveFilterId);
+          }
+          if (payload.arPropId) currentArPropId = payload.arPropId;
+          if (payload.sceneId) currentSceneId = payload.sceneId;
+          if (payload.ringLight) applyRingLightMode(payload.ringLight);
+          applyThemeAndSettingsUI();
+        } else if (type === 'screen') {
+          if (payload.screenId === 'attract-screen' || payload.screenId === 'result-screen') {
+            isCameraActive = false;
+            countdownDisplay.textContent = '';
+            stopMirrorPreviewStreamToTouch();
+            stopLiveAiTracking();
+            stopVideoStream();
+            switchScreen(attractScreen);
+          }
+        } else if (type === 'cameraOpen') {
+          updateDualSyncStatusUI(true);
+          isCameraActive = true;
+          countdownDisplay.textContent = '';
+          if (typeof payload.mirror === 'boolean') {
+            mirrorCheckbox.checked = payload.mirror;
+            video.classList.toggle('mirrored', mirrorCheckbox.checked);
+          }
+          if (payload.deviceId) preferredCameraId = payload.deviceId;
+          if (payload.cameraLabel) preferredCameraLabel = payload.cameraLabel;
+          if (payload.filterId) {
+            currentLiveFilterId = payload.filterId;
+            video.style.filter = getFilterCss(currentLiveFilterId);
+          }
+          if (payload.arPropId) currentArPropId = payload.arPropId;
+          if (payload.sceneId) currentSceneId = payload.sceneId;
+          if (payload.ringLight) applyRingLightMode(payload.ringLight);
+
+          switchScreen(cameraScreen);
+          await syncCameraListUI(preferredCameraId);
+          await startVideoStream();
+          refreshLiveSceneCanvas();
+          startLiveAiTracking();
+          startMirrorPreviewStreamToTouch();
+        } else if (type === 'captureRequest') {
+          if (payload.filterId) currentLiveFilterId = payload.filterId;
+          if (payload.arPropId) currentArPropId = payload.arPropId;
+          if (payload.sceneId) currentSceneId = payload.sceneId;
+          const photoObj = captureCurrentFrame(payload.slotIndex || 0);
+          const dataUrl = photoObj.canvas.toDataURL('image/jpeg', 0.92);
+          sendDualSync('captureResponse', {
+            reqId: payload.reqId,
+            dataUrl,
+            faceBox: photoObj.faceBox,
+            faceCount: lastDetectedFaces.length || 1
+          }, { heavy: true });
+        } else if (type === 'prompt') {
+          overlayMessage.textContent = payload.title || '';
+          overlaySubmessage.textContent = payload.sub || '';
+        } else if (type === 'countdown') {
+          countdownDisplay.textContent = payload.text || '';
+        } else if (type === 'flash') {
+          countdownDisplay.textContent = '📸';
+          triggerFlash();
+          setTimeout(() => { countdownDisplay.textContent = ''; }, 700);
+        } else if (type === 'liveFilter') {
+          currentLiveFilterId = payload.filterId || 'none';
+          video.style.filter = getFilterCss(currentLiveFilterId);
+        } else if (type === 'arProp') {
+          currentArPropId = payload.propId || 'none';
+          drawAiHudOverlay(lastDetectedFaces);
+        } else if (type === 'scene') {
+          currentSceneId = payload.sceneId || 'none';
+          refreshLiveSceneCanvas();
+        } else if (type === 'selectCamera') {
+          if (payload.deviceId) {
+            preferredCameraId = payload.deviceId;
+            preferredCameraLabel = payload.label || '';
+            await syncCameraListUI(payload.deviceId);
+            if (isCameraActive) await startVideoStream();
+          }
+        } else if (type === 'ringLight') {
+          applyRingLightMode(payload.mode || 'off');
+        } else if (type === 'celebrate') {
+          launchCelebrationConfetti();
+        }
+      }
+    }
+
+    function initDualSyncChannels() {
+      if (isMirrorDisplayRole) {
+        document.body.classList.add('dual-mirror-role');
+        dualRoleBadge.classList.remove('hidden');
+        updateDualSyncStatusUI(false);
+      }
+
+      // Escuchar Canal 1 (postMessage directo entre ventanas)
+      window.addEventListener('message', (ev) => {
+        if (ev.data && ev.data.__mirrorBoothSync) {
+          if (!isMirrorDisplayRole && ev.source && ev.source !== window) {
+            mirrorWindowRef = ev.source;
+          }
+          handleIncomingDualMessage(ev.data);
+        }
+      });
+
+      // Escuchar Canal 2 (BroadcastChannel)
+      if (dualChannel) {
+        dualChannel.onmessage = (ev) => {
+          handleIncomingDualMessage(ev.data);
+        };
+      }
+
+      // Escuchar Canal 3 (Respaldo localStorage)
+      window.addEventListener('storage', (ev) => {
+        if (ev.key !== 'mirrorBoothDualMsg_v2' || !ev.newValue) return;
+        try {
+          handleIncomingDualMessage(JSON.parse(ev.newValue));
+        } catch (e) {}
+      });
+
+      if (isMirrorDisplayRole) {
+        sendDualSync('mirrorReady', {});
+        setTimeout(() => sendDualSync('mirrorReady', {}), 700);
+      } else {
+        // Detectar si ya existe una ventana de espejo abierta en otra pestaña
+        sendDualSync('ping', {});
       }
     }
 
@@ -5964,15 +6334,18 @@
     // 13. INICIALIZACIÓN INMEDIATA AL ESTAR LISTO EL DOM
     // =========================================================================
     function bootMirrorBooth() {
-      loadSettingsFromStorage();
-      initSparkles();
-      animateSparkles();
-      buildFilterBars();
-      renderStickerTray('party');
-      applyThemeAndSettingsUI();
-      populateCameras(true);
-      initFaceAI();
-      initDualSyncChannels();
+      const safeRun = (fn) => {
+        try { fn(); } catch (err) { console.error('Error en inicialización:', err); }
+      };
+      safeRun(loadSettingsFromStorage);
+      safeRun(initSparkles);
+      safeRun(animateSparkles);
+      safeRun(buildFilterBars);
+      safeRun(() => renderStickerTray('party'));
+      safeRun(applyThemeAndSettingsUI);
+      safeRun(initDualSyncChannels);
+      safeRun(() => populateCameras(true));
+      safeRun(initFaceAI);
 
       // Detección automática en caliente cuando conectas o desconectas una cámara USB
       if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
