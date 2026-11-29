@@ -13,6 +13,10 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <!-- JSZip para exportar todo el evento en un solo archivo .ZIP -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <!-- Firebase SDK (Compat) para Nube, QR Privado por Sesión y Galería Admin -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js" defer></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-storage-compat.js" defer></script>
   <!-- TensorFlow.js + BlazeFace para IA de detección facial y encuadre inteligente en el navegador -->
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/blazeface@0.1.0/dist/blazeface.min.js" defer></script>
@@ -169,11 +173,31 @@
 
     /* Modo Pantalla Espejo (cuando se abre como segundo monitor en Modo Dual) */
     body.dual-mirror-role #operator-bar,
+    body.dual-mirror-role #admin-reveal-btn,
     body.dual-mirror-role #camera-controls-panel,
     body.dual-mirror-role #cancel-session-btn,
     body.dual-mirror-role #switch-camera-btn,
     body.dual-mirror-role #attract-video-btn {
       display: none !important;
+    }
+
+    /* Botón de pantalla completa visible en Modo Espejo (discreto al entrar en fullscreen) */
+    #mirror-fullscreen-btn.is-fullscreen {
+      opacity: 0.14;
+      transform: scale(0.92);
+    }
+    #mirror-fullscreen-btn.is-fullscreen:hover {
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    /* Animación suave para la vista rápida de fotos en el Espejo */
+    @keyframes showcaseZoomIn {
+      0%   { opacity: 0; transform: scale(0.92); }
+      100% { opacity: 1; transform: scale(1); }
+    }
+    .showcase-pop {
+      animation: showcaseZoomIn 0.38s ease-out forwards;
     }
 
     /* Mejora de responsividad para que la barra superior de resultados jamás se encime */
@@ -229,21 +253,267 @@
     🪞 Pantalla Espejo Sincronizada
   </div>
 
+  <!-- Botón de Pantalla Completa exclusivo para Modo Espejo -->
+  <button type="button" id="mirror-fullscreen-btn" class="hidden fixed bottom-3 right-3 z-[62] px-4 py-2.5 rounded-2xl bg-cyan-400 hover:bg-cyan-300 text-black text-xs sm:text-sm font-black shadow-[0_0_25px_rgba(34,211,238,0.65)] transition-all duration-300 flex items-center gap-2">
+    <span>🖥️</span> <span>Pantalla Completa</span>
+  </button>
+
+  <!-- Vista Rápida en el Espejo de las Fotos Recién Tomadas (1.8s c/u + 3.2s Collage) -->
+  <div id="mirror-showcase-overlay" class="hidden fixed inset-0 z-[58] bg-black/95 backdrop-blur-md flex flex-col items-center justify-center p-4 sm:p-8 text-center">
+    <div id="mirror-showcase-badge" class="mb-4 px-6 py-2 rounded-full bg-amber-400/20 border-2 border-amber-400 text-amber-300 text-base sm:text-2xl font-black tracking-wide uppercase shadow-lg">
+      📸 Foto 1 de 3
+    </div>
+    <div class="flex-1 min-h-0 w-full flex items-center justify-center">
+      <img id="mirror-showcase-img" alt="Vista rápida en espejo" class="max-h-[78vh] max-w-[92vw] object-contain rounded-3xl border-4 border-amber-400/90 shadow-[0_0_60px_rgba(251,191,36,0.45)] bg-black">
+    </div>
+    <p id="mirror-showcase-sub" class="mt-4 text-sm sm:text-xl text-neutral-200 font-bold">
+      ¡Mira qué increíble quedó! Personalízala en la pantalla táctil ✨
+    </p>
+  </div>
+
   <!-- Notificación Toast (Reemplazo seguro de alert/confirm) -->
   <div id="toast-box" class="fixed top-5 left-1/2 -translate-x-1/2 z-[80] bg-neutral-900/95 border border-amber-400 text-amber-300 px-5 py-2.5 rounded-2xl shadow-2xl text-sm sm:text-base font-semibold opacity-0 pointer-events-none transition-opacity duration-300 text-center max-w-[92%]">
     Mensaje del sistema
   </div>
 
-  <!-- Barra superior discreta del operador (Galería + Configuración) -->
-  <div id="operator-bar" class="fixed top-4 right-4 z-40 flex items-center gap-2">
-    <button type="button" id="open-gallery-btn" class="bg-black/45 hover:bg-white/20 backdrop-blur-md border border-white/20 text-white px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-1.5" title="Ver galería del evento">
+  <!-- Botón discreto / oculto para desbloquear el Menú de Administración con contraseña -->
+  <button type="button" id="admin-reveal-btn" class="fixed top-3 right-3 z-40 bg-black/30 hover:bg-black/70 backdrop-blur-md border border-white/15 text-white/50 hover:text-amber-300 w-10 h-10 rounded-xl text-base font-bold transition flex items-center justify-center opacity-40 hover:opacity-100" title="Acceso Administrador (Ctrl+Shift+A)">
+    🔒
+  </button>
+
+  <!-- Barra de Administración (Oculta por defecto hasta ingresar contraseña) -->
+  <div id="operator-bar" class="hidden fixed top-4 right-4 z-40 flex items-center gap-2 bg-black/70 backdrop-blur-md border border-amber-400/40 p-1.5 rounded-2xl shadow-2xl">
+    <button type="button" id="open-gallery-btn" class="bg-neutral-900/80 hover:bg-white/20 border border-white/15 text-white px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-1.5" title="Ver galería local y nube Firebase">
       <span>🖼️</span> <span class="hidden sm:inline">Galería</span>
       <span id="gallery-count-badge" class="bg-amber-400 text-black text-[11px] font-black px-1.5 py-0.5 rounded-md hidden">0</span>
     </button>
-    <button type="button" id="open-settings-btn" class="bg-black/45 hover:bg-white/20 backdrop-blur-md border border-white/20 text-white px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold transition flex items-center gap-1.5">
-      <span>⚙️</span> <span class="hidden sm:inline">Personalizar</span>
+    <button type="button" id="open-settings-btn" class="bg-amber-400 hover:bg-amber-300 text-black px-3 py-2 rounded-xl text-xs sm:text-sm font-black transition flex items-center gap-1.5">
+      <span>⚙️</span> <span class="hidden sm:inline">Ajustes</span>
+    </button>
+    <button type="button" id="hide-admin-menu-btn" class="bg-neutral-800 hover:bg-red-600/80 border border-white/15 text-neutral-300 hover:text-white px-2.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition" title="Ocultar menú de administrador">
+      🔒
     </button>
   </div>
+
+  <!-- =========================================================
+       PORTAL PRIVADO DEL INVITADO (SOLO AL ESCANEAR SU QR DE FIREBASE)
+  ========================================================== -->
+  <section id="guest-portal-screen" class="hidden fixed inset-0 z-[75] bg-neutral-950 text-white overflow-y-auto p-4 sm:p-6">
+    <div class="max-w-4xl mx-auto flex flex-col items-center text-center gap-4 pb-10">
+      <span id="guest-portal-code" class="px-4 py-1.5 rounded-full bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-xs font-mono font-bold">
+        🔐 Sesión Privada
+      </span>
+      <h1 id="guest-portal-title" class="text-2xl sm:text-4xl font-black text-amber-400 uppercase tracking-tight">
+        Tus Fotos del Evento
+      </h1>
+      <p id="guest-portal-subtitle" class="text-sm text-neutral-300 max-w-lg">
+        Acceso exclusivo y privado a las 4 fotos tomadas en tu turno.
+      </p>
+      <div id="guest-portal-status" class="w-full max-w-md bg-neutral-900 border border-neutral-800 rounded-2xl p-6 text-sm text-amber-300 font-bold">
+        ⏳ Cargando tus fotos privadas...
+      </div>
+      <div id="guest-portal-grid" class="hidden w-full grid grid-cols-1 sm:grid-cols-2 gap-4"></div>
+    </div>
+  </section>
+
+  <!-- =========================================================
+       PANTALLA 3: RESULTADO (PANELES LATERALES + FOTO GRANDE + NUEVO TURNO DESTACADO)
+  ========================================================== -->
+  <section id="result-screen" class="fixed inset-0 bg-neutral-950 flex flex-col items-center justify-between p-2 sm:p-3 gap-2 hidden opacity-0 transition-opacity duration-300 overflow-y-auto lg:overflow-hidden">
+
+    <!-- Fila Superior limpia (Cero superposición con botones de operador) -->
+    <div id="result-top-bar" class="flex flex-col sm:flex-row sm:items-center justify-between w-full max-w-[1600px] px-1 gap-1.5 shrink-0">
+      <!-- Selector de Vista: 4ª Foto Collage + 3 Fotos Individuales -->
+      <div id="view-switcher-bar" class="flex items-center gap-1.5 bg-neutral-900 border border-neutral-800 p-1 rounded-2xl overflow-x-auto no-scrollbar w-full sm:w-auto">
+        <button type="button" data-view="collage" class="view-tab-btn bg-amber-400 text-black text-xs sm:text-sm font-black px-3 py-1.5 rounded-xl transition shrink-0">
+          🖼️ Collage (4ª)
+        </button>
+        <button type="button" data-view="photo0" class="view-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs sm:text-sm font-bold px-3 py-1.5 rounded-xl transition shrink-0">
+          📷 Foto 1
+        </button>
+        <button type="button" data-view="photo1" class="view-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs sm:text-sm font-bold px-3 py-1.5 rounded-xl transition shrink-0">
+          📷 Foto 2
+        </button>
+        <button type="button" data-view="photo2" class="view-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs sm:text-sm font-bold px-3 py-1.5 rounded-xl transition shrink-0">
+          📷 Foto 3
+        </button>
+      </div>
+
+      <!-- Acciones rápidas: Código de sesión, Repetir foto individual, Animación Boomerang, Temporizador -->
+      <div class="flex items-center justify-between sm:justify-end gap-1.5 w-full sm:w-auto">
+        <span id="session-code-pill" class="text-[11px] sm:text-xs font-mono bg-indigo-950/80 border border-indigo-400/40 text-indigo-200 px-2.5 py-1.5 rounded-full shrink-0">
+          #MB-0000
+        </span>
+        <div class="flex items-center gap-1.5">
+          <button type="button" id="retake-single-btn" class="hidden text-xs sm:text-sm bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-300 font-bold px-3 py-1.5 rounded-full transition flex items-center gap-1">
+            <span>🔁</span> <span>Repetir esta foto</span>
+          </button>
+          <button type="button" id="boomerang-btn" class="text-xs sm:text-sm bg-fuchsia-600/90 hover:bg-fuchsia-500 text-white font-bold px-3 py-1.5 rounded-full transition flex items-center gap-1">
+            <span>🎬</span> <span class="hidden sm:inline">Animación</span>
+          </button>
+          <div id="inactivity-badge" class="text-xs sm:text-sm font-mono bg-neutral-900 border border-neutral-700 text-neutral-300 px-2.5 py-1.5 rounded-full shrink-0">
+            ⏱️ <span id="idle-timer-text" class="text-amber-400 font-bold">75s</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Espacio Principal de Estudio: Panel Izquierdo (Edición) | Centro (Foto Grande) | Panel Derecho (Acciones + Nuevo Turno Grande) -->
+    <div id="result-studio-grid" class="flex-1 min-h-0 w-full max-w-[1600px] grid grid-cols-1 lg:grid-cols-[310px_minmax(0,1fr)_270px] gap-2.5 items-stretch">
+
+      <!-- PANEL LATERAL IZQUIERDO: Herramientas Creativas (Filtros, Firma, Stickers, Dedicatoria) -->
+      <aside id="left-edit-panel" class="order-2 lg:order-1 bg-neutral-900/95 border border-neutral-800 rounded-2xl p-2.5 flex flex-col gap-2.5 lg:overflow-y-auto no-scrollbar">
+        <div class="flex items-center justify-between gap-1.5 border-b border-neutral-800 pb-2">
+          <span class="text-xs font-black uppercase tracking-wider text-amber-400">✨ Editar Foto</span>
+          <div class="flex items-center gap-1">
+            <button type="button" id="undo-btn" class="text-[11px] bg-neutral-800 hover:bg-neutral-700 text-neutral-200 px-2 py-1.5 rounded-lg font-semibold">↩️ Deshacer</button>
+            <button type="button" id="clear-all-btn" class="text-[11px] bg-neutral-800 hover:bg-neutral-700 text-red-300 px-2 py-1.5 rounded-lg font-semibold">🧹 Limpiar</button>
+          </div>
+        </div>
+
+        <!-- Pestañas creativas en cuadrícula 2x2 cómoda para pantallas táctiles -->
+        <div class="grid grid-cols-4 lg:grid-cols-2 gap-1.5">
+          <button type="button" data-tab="filters" class="tool-tab-btn bg-amber-400 text-black text-xs font-extrabold px-2.5 py-2 rounded-xl transition">🎨 Filtros</button>
+          <button type="button" data-tab="draw" class="tool-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs font-bold px-2.5 py-2 rounded-xl transition">✍️ Firma</button>
+          <button type="button" data-tab="stickers" class="tool-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs font-bold px-2.5 py-2 rounded-xl transition">😎 Stickers</button>
+          <button type="button" data-tab="dedication" class="tool-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs font-bold px-2.5 py-2 rounded-xl transition">💌 Mensaje</button>
+        </div>
+
+        <p id="mode-indicator-text" class="text-[11px] text-neutral-400 leading-snug">Elige un filtro o toca un sticker puesto para moverlo</p>
+
+        <!-- PANEL 1: FILTROS -->
+        <div id="tab-panel-filters" class="tool-panel flex lg:grid lg:grid-cols-2 items-center gap-1.5 overflow-x-auto lg:overflow-visible no-scrollbar py-0.5">
+          <!-- Generado dinámicamente desde JS -->
+        </div>
+
+        <!-- PANEL 2: FIRMA TÁCTIL -->
+        <div id="tab-panel-draw" class="tool-panel hidden flex flex-col gap-2.5 py-0.5">
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" data-color="#d4af37" class="pen-color w-8 h-8 rounded-full bg-[#d4af37] ring-2 ring-white transition"></button>
+            <button type="button" data-color="#ff2a85" class="pen-color w-8 h-8 rounded-full bg-[#ff2a85] transition"></button>
+            <button type="button" data-color="#00e5ff" class="pen-color w-8 h-8 rounded-full bg-[#00e5ff] transition"></button>
+            <button type="button" data-color="#a855f7" class="pen-color w-8 h-8 rounded-full bg-[#a855f7] transition"></button>
+            <button type="button" data-color="#22c55e" class="pen-color w-8 h-8 rounded-full bg-[#22c55e] transition"></button>
+            <button type="button" data-color="#ffffff" class="pen-color w-8 h-8 rounded-full bg-white border border-neutral-500 transition"></button>
+            <button type="button" data-color="#111111" class="pen-color w-8 h-8 rounded-full bg-[#111111] border border-neutral-500 transition"></button>
+          </div>
+          <label class="flex flex-col gap-1 text-xs text-neutral-300 font-semibold">
+            <span>Grosor del trazo:</span>
+            <input id="pen-size-slider" type="range" min="4" max="28" value="11" class="w-full accent-amber-400 cursor-pointer">
+          </label>
+          <button type="button" id="pen-glow-toggle" class="w-full text-xs bg-neutral-800 border border-neutral-600 text-neutral-200 px-3 py-2 rounded-xl font-bold transition">
+            ✨ Neón: OFF
+          </button>
+        </div>
+
+        <!-- PANEL 3: STICKERS CATEGORIZADOS -->
+        <div id="tab-panel-stickers" class="tool-panel hidden flex flex-col gap-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button type="button" data-scat="party" class="scat-btn bg-amber-400/25 text-amber-300 border border-amber-400/50 text-[11px] font-bold px-2.5 py-1 rounded-lg shrink-0">🎉 Fiesta</button>
+            <button type="button" data-scat="props" class="scat-btn bg-neutral-800 text-neutral-300 text-[11px] font-bold px-2.5 py-1 rounded-lg shrink-0">🕶️ Props</button>
+            <button type="button" data-scat="love" class="scat-btn bg-neutral-800 text-neutral-300 text-[11px] font-bold px-2.5 py-1 rounded-lg shrink-0">❤️ Amor</button>
+            <button type="button" data-scat="fun" class="scat-btn bg-neutral-800 text-neutral-300 text-[11px] font-bold px-2.5 py-1 rounded-lg shrink-0">😂 Reacciones</button>
+            <button type="button" id="vip-tab-label-btn" data-scat="badges" class="scat-btn bg-neutral-800 text-neutral-300 text-[11px] font-bold px-2.5 py-1 rounded-lg shrink-0">🏷️ Frases VIP</button>
+          </div>
+          <div id="sticker-tray" class="flex lg:flex-wrap items-center gap-1.5 overflow-x-auto lg:overflow-y-auto lg:max-h-[42vh] no-scrollbar py-0.5">
+            <!-- Generado dinámicamente -->
+          </div>
+        </div>
+
+        <!-- PANEL 4: DEDICATORIA ESCRITA (LIBRO DE VISITAS DIGITAL) -->
+        <div id="tab-panel-dedication" class="tool-panel hidden flex flex-col gap-2 py-0.5">
+          <input type="text" id="dedication-author-input" maxlength="28" placeholder="Tu nombre (Ej: Familia Pérez)" class="w-full bg-black border border-neutral-700 rounded-xl px-3 py-2 text-xs sm:text-sm text-white focus:border-amber-400 focus:outline-none">
+          <textarea id="dedication-msg-input" rows="2" maxlength="90" placeholder="Escribe un mensaje bonito para el evento..." class="w-full bg-black border border-neutral-700 rounded-xl px-3 py-2 text-xs sm:text-sm text-white focus:border-amber-400 focus:outline-none"></textarea>
+          <div class="flex gap-1.5">
+            <button type="button" id="apply-dedication-btn" class="flex-1 bg-amber-400 hover:bg-amber-300 text-black text-xs font-black px-3 py-2 rounded-xl transition">
+              💌 Estampar
+            </button>
+            <button type="button" id="clear-dedication-btn" class="bg-neutral-800 hover:bg-neutral-700 text-neutral-300 text-xs font-bold px-3 py-2 rounded-xl transition">
+              Quitar
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- ÁREA CENTRAL: FOTO EN GRAN FORMATO + BARRA ENFOCADA DE STICKER -->
+      <div id="center-photo-stage" class="order-1 lg:order-2 flex-1 min-h-0 flex flex-col items-center justify-center w-full relative overflow-hidden">
+        <div id="canvas-wrapper" class="relative rounded-2xl overflow-hidden shadow-[0_0_45px_rgba(255,215,0,0.25)] border-4 border-amber-400/90 bg-white">
+          <canvas id="final-canvas" class="block max-h-[52vh] sm:max-h-[58vh] lg:max-h-[82vh] w-auto"></canvas>
+        </div>
+
+        <!-- Barra Enfocada de Edición de Sticker (Oculta los paneles laterales para dar aún más tamaño a la foto) -->
+        <div id="sticker-transform-bar" class="hidden mt-2.5 bg-neutral-900/95 border-2 border-amber-400 rounded-2xl px-4 py-3 flex flex-col items-center gap-2.5 shadow-2xl w-[96%] max-w-2xl">
+          <div class="flex items-center justify-between w-full text-xs text-amber-300 font-bold">
+            <span>🎯 Ajustando sticker — arrástralo sobre la foto o pellizca con 2 dedos</span>
+            <span id="sticker-metrics-label" class="font-mono text-neutral-300">100% • 0°</span>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-center gap-3 w-full">
+            <!-- Control Zoom -->
+            <div class="flex items-center gap-1.5 bg-black/50 px-2.5 py-1.5 rounded-xl border border-neutral-800">
+              <span class="text-xs text-neutral-200 font-bold">🔍 Zoom</span>
+              <button type="button" id="sticker-zoom-out" class="w-8 h-8 rounded-lg bg-neutral-800 hover:bg-neutral-700 font-black text-base">−</button>
+              <input id="sticker-scale-slider" type="range" min="0.35" max="3.2" step="0.05" value="1" class="w-24 sm:w-32 accent-amber-400 cursor-pointer">
+              <button type="button" id="sticker-zoom-in" class="w-8 h-8 rounded-lg bg-neutral-800 hover:bg-neutral-700 font-black text-base">+</button>
+            </div>
+
+            <!-- Control Rotación -->
+            <div class="flex items-center gap-1.5 bg-black/50 px-2.5 py-1.5 rounded-xl border border-neutral-800">
+              <span class="text-xs text-neutral-200 font-bold">↻ Rotar</span>
+              <input id="sticker-rotate-slider" type="range" min="-180" max="180" step="5" value="0" class="w-24 sm:w-28 accent-amber-400 cursor-pointer">
+            </div>
+          </div>
+
+          <div class="grid grid-cols-3 gap-2 w-full">
+            <button type="button" id="sticker-duplicate-btn" class="text-xs sm:text-sm bg-neutral-800 hover:bg-neutral-700 text-amber-300 font-bold py-2.5 px-3 rounded-xl transition">
+              📋 Duplicar
+            </button>
+            <button type="button" id="sticker-delete-btn" class="text-xs sm:text-sm bg-red-600 hover:bg-red-500 text-white font-extrabold py-2.5 px-3 rounded-xl transition">
+              🗑️ Quitar
+            </button>
+            <button type="button" id="sticker-done-btn" class="text-xs sm:text-sm bg-emerald-500 hover:bg-emerald-400 text-black font-black py-2.5 px-3 rounded-xl shadow-lg transition">
+              ✔ Listo
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- PANEL LATERAL DERECHO: Acciones de Entrega + Botón Gigante NUEVO TURNO -->
+      <aside id="right-action-panel" class="order-3 bg-neutral-900/95 border border-neutral-800 rounded-2xl p-2.5 flex flex-col justify-between gap-2.5">
+        <div class="flex flex-col gap-2">
+          <div class="hidden lg:flex items-center justify-between border-b border-neutral-800 pb-2">
+            <span class="text-xs font-black uppercase tracking-wider text-amber-400">📤 Tu Recuerdo</span>
+            <span id="autosave-live-pill" class="text-[10px] font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-400/40 px-2 py-0.5 rounded-full">Auto-guardado ✅</span>
+          </div>
+
+          <div class="grid grid-cols-2 lg:grid-cols-1 gap-2">
+            <button type="button" id="qr-btn" class="bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white font-extrabold py-3 px-3 rounded-xl shadow-lg transition text-xs sm:text-sm flex items-center justify-center gap-2">
+              <span>📱</span> <span>Descargar por QR</span>
+            </button>
+            <button type="button" id="print-btn" class="bg-white hover:bg-neutral-200 active:scale-95 text-black font-extrabold py-3 px-3 rounded-xl shadow-lg transition text-xs sm:text-sm flex items-center justify-center gap-2">
+              <span>🖨️</span> <span>Imprimir</span>
+            </button>
+            <button type="button" id="download-current-btn" class="bg-amber-400 hover:bg-amber-300 active:scale-95 text-black font-extrabold py-2.5 px-3 rounded-xl shadow-lg transition text-xs sm:text-sm flex items-center justify-center gap-2">
+              <span>💾</span> <span>Guardar Esta</span>
+            </button>
+            <button type="button" id="download-pack-btn" class="bg-gradient-to-r from-orange-500 to-pink-500 hover:brightness-110 active:scale-95 text-white font-extrabold py-2.5 px-3 rounded-xl shadow-lg transition text-xs sm:text-sm flex items-center justify-center gap-2">
+              <span>📦</span> <span>Pack 4 Fotos</span>
+            </button>
+            <button type="button" id="retake-all-btn" class="col-span-2 lg:col-span-1 bg-neutral-800 hover:bg-neutral-700 active:scale-95 border border-neutral-600 text-amber-300 font-bold py-2.5 px-3 rounded-xl transition text-xs sm:text-sm flex items-center justify-center gap-2">
+              <span>📸</span> <span>Repetir Todas las Fotos</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- BOTÓN GRANDE Y LLAMATIVO: NUEVO TURNO -->
+        <button type="button" id="restart-btn" class="w-full bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 hover:brightness-110 active:scale-95 text-black font-black py-4 sm:py-5 px-4 rounded-2xl shadow-[0_0_30px_rgba(52,211,153,0.55)] border-2 border-white/60 transition flex flex-col items-center justify-center leading-tight">
+          <span class="text-base sm:text-xl flex items-center gap-2"><span>🔄</span> <span>NUEVO TURNO</span></span>
+          <span class="text-[11px] font-bold text-emerald-950/90 mt-0.5">Guardar y pasar al siguiente invitado</span>
+        </button>
+      </aside>
+
+    </div>
+  </section>
 
   <!-- =========================================================
        PANTALLA 1: ATRACCIÓN (TOUCH TO START — 100% PERSONALIZABLE)
@@ -428,188 +698,6 @@
   </section>
 
   <!-- =========================================================
-       PANTALLA 3: RESULTADO (PACK 4 FOTOS + ESTUDIO CREATIVO)
-  ========================================================== -->
-  <section id="result-screen" class="fixed inset-0 bg-neutral-950 flex flex-col items-center justify-between p-2 sm:p-4 hidden opacity-0 transition-opacity duration-300">
-
-    <!-- Fila Superior limpia (Cero superposición con botones de operador) -->
-    <div id="result-top-bar" class="flex flex-col sm:flex-row sm:items-center justify-between w-full max-w-5xl px-1 gap-1.5">
-      <!-- Selector de Vista: 4ª Foto Collage + 3 Fotos Individuales -->
-      <div id="view-switcher-bar" class="flex items-center gap-1.5 bg-neutral-900 border border-neutral-800 p-1 rounded-2xl overflow-x-auto no-scrollbar w-full sm:w-auto">
-        <button type="button" data-view="collage" class="view-tab-btn bg-amber-400 text-black text-xs sm:text-sm font-black px-3 py-1.5 rounded-xl transition shrink-0">
-          🖼️ Collage (4ª)
-        </button>
-        <button type="button" data-view="photo0" class="view-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs sm:text-sm font-bold px-3 py-1.5 rounded-xl transition shrink-0">
-          📷 Foto 1
-        </button>
-        <button type="button" data-view="photo1" class="view-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs sm:text-sm font-bold px-3 py-1.5 rounded-xl transition shrink-0">
-          📷 Foto 2
-        </button>
-        <button type="button" data-view="photo2" class="view-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs sm:text-sm font-bold px-3 py-1.5 rounded-xl transition shrink-0">
-          📷 Foto 3
-        </button>
-      </div>
-
-      <!-- Acciones rápidas: Código de sesión, Repetir foto individual, Animación Boomerang, Temporizador -->
-      <div class="flex items-center justify-between sm:justify-end gap-1.5 w-full sm:w-auto">
-        <span id="session-code-pill" class="text-[11px] sm:text-xs font-mono bg-indigo-950/80 border border-indigo-400/40 text-indigo-200 px-2.5 py-1.5 rounded-full shrink-0">
-          #MB-0000
-        </span>
-        <div class="flex items-center gap-1.5">
-          <button type="button" id="retake-single-btn" class="hidden text-xs sm:text-sm bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-300 font-bold px-3 py-1.5 rounded-full transition flex items-center gap-1">
-            <span>🔁</span> <span>Repetir esta foto</span>
-          </button>
-          <button type="button" id="boomerang-btn" class="text-xs sm:text-sm bg-fuchsia-600/90 hover:bg-fuchsia-500 text-white font-bold px-3 py-1.5 rounded-full transition flex items-center gap-1">
-            <span>🎬</span> <span class="hidden sm:inline">Animación</span>
-          </button>
-          <div id="inactivity-badge" class="text-xs sm:text-sm font-mono bg-neutral-900 border border-neutral-700 text-neutral-300 px-2.5 py-1.5 rounded-full shrink-0">
-            ⏱️ <span id="idle-timer-text" class="text-amber-400 font-bold">75s</span>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Área Central: Canvas de la Foto Activa + Barra Enfocada de Sticker -->
-    <div class="flex-1 flex flex-col items-center justify-center my-1.5 w-full overflow-hidden relative">
-      <div id="canvas-wrapper" class="relative rounded-2xl overflow-hidden shadow-[0_0_40px_rgba(255,215,0,0.22)] border-4 border-amber-400/90 bg-white">
-        <canvas id="final-canvas" class="block max-h-[47vh] sm:max-h-[54vh] w-auto"></canvas>
-      </div>
-
-      <!-- Barra Enfocada de Edición de Sticker (Cuando aparece, se oculta todo el panel inferior) -->
-      <div id="sticker-transform-bar" class="hidden mt-3 bg-neutral-900/95 border-2 border-amber-400 rounded-2xl px-4 py-3 flex flex-col items-center gap-2.5 shadow-2xl w-[96%] max-w-2xl">
-        <div class="flex items-center justify-between w-full text-xs text-amber-300 font-bold">
-          <span>🎯 Ajustando sticker — arrástralo sobre la foto o pellizca con 2 dedos</span>
-          <span id="sticker-metrics-label" class="font-mono text-neutral-300">100% • 0°</span>
-        </div>
-
-        <div class="flex flex-wrap items-center justify-center gap-3 w-full">
-          <!-- Control Zoom -->
-          <div class="flex items-center gap-1.5 bg-black/50 px-2.5 py-1.5 rounded-xl border border-neutral-800">
-            <span class="text-xs text-neutral-200 font-bold">🔍 Zoom</span>
-            <button type="button" id="sticker-zoom-out" class="w-8 h-8 rounded-lg bg-neutral-800 hover:bg-neutral-700 font-black text-base">−</button>
-            <input id="sticker-scale-slider" type="range" min="0.35" max="3.2" step="0.05" value="1" class="w-24 sm:w-32 accent-amber-400 cursor-pointer">
-            <button type="button" id="sticker-zoom-in" class="w-8 h-8 rounded-lg bg-neutral-800 hover:bg-neutral-700 font-black text-base">+</button>
-          </div>
-
-          <!-- Control Rotación -->
-          <div class="flex items-center gap-1.5 bg-black/50 px-2.5 py-1.5 rounded-xl border border-neutral-800">
-            <span class="text-xs text-neutral-200 font-bold">↻ Rotar</span>
-            <input id="sticker-rotate-slider" type="range" min="-180" max="180" step="5" value="0" class="w-24 sm:w-28 accent-amber-400 cursor-pointer">
-          </div>
-        </div>
-
-        <div class="grid grid-cols-3 gap-2 w-full">
-          <button type="button" id="sticker-duplicate-btn" class="text-xs sm:text-sm bg-neutral-800 hover:bg-neutral-700 text-amber-300 font-bold py-2.5 px-3 rounded-xl transition">
-            📋 Duplicar
-          </button>
-          <button type="button" id="sticker-delete-btn" class="text-xs sm:text-sm bg-red-600 hover:bg-red-500 text-white font-extrabold py-2.5 px-3 rounded-xl transition">
-            🗑️ Quitar
-          </button>
-          <button type="button" id="sticker-done-btn" class="text-xs sm:text-sm bg-emerald-500 hover:bg-emerald-400 text-black font-black py-2.5 px-3 rounded-xl shadow-lg transition">
-            ✔ Listo
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- Panel Inferior Creativo (Se oculta por completo cuando editas zoom/rotación de un sticker) -->
-    <div id="bottom-creative-area" class="w-full max-w-5xl flex flex-col gap-2">
-      <!-- Panel con Pestañas: Filtros | Firma | Stickers -->
-      <div class="bg-neutral-900/95 border border-neutral-800 rounded-2xl p-2 flex flex-col gap-2">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-800 pb-1.5">
-          <div class="flex items-center gap-1.5">
-            <button type="button" data-tab="filters" class="tool-tab-btn bg-amber-400 text-black text-xs sm:text-sm font-extrabold px-3 py-1.5 rounded-xl transition">🎨 Filtros</button>
-            <button type="button" data-tab="draw" class="tool-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs sm:text-sm font-bold px-3 py-1.5 rounded-xl transition">✍️ Firma</button>
-            <button type="button" data-tab="stickers" class="tool-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs sm:text-sm font-bold px-3 py-1.5 rounded-xl transition">😎 Stickers</button>
-            <button type="button" data-tab="dedication" class="tool-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs sm:text-sm font-bold px-3 py-1.5 rounded-xl transition">💌 Dedicatoria</button>
-          </div>
-          <div class="flex items-center gap-1.5">
-            <span id="mode-indicator-text" class="hidden md:inline text-xs text-neutral-400 mr-2">Elige un filtro o firma sobre la foto</span>
-            <button type="button" id="undo-btn" class="text-xs bg-neutral-800 hover:bg-neutral-700 text-neutral-200 px-2.5 py-1.5 rounded-lg font-semibold">↩️ Deshacer</button>
-            <button type="button" id="clear-all-btn" class="text-xs bg-neutral-800 hover:bg-neutral-700 text-red-300 px-2.5 py-1.5 rounded-lg font-semibold">🧹 Limpiar</button>
-          </div>
-        </div>
-
-        <!-- PANEL 1: FILTROS -->
-        <div id="tab-panel-filters" class="tool-panel flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-          <!-- Generado dinámicamente desde JS -->
-        </div>
-
-        <!-- PANEL 2: FIRMA TÁCTIL -->
-        <div id="tab-panel-draw" class="tool-panel hidden flex flex-wrap items-center justify-between gap-2 py-0.5">
-          <div class="flex items-center gap-1.5">
-            <button type="button" data-color="#d4af37" class="pen-color w-7 h-7 rounded-full bg-[#d4af37] ring-2 ring-white transition"></button>
-            <button type="button" data-color="#ff2a85" class="pen-color w-7 h-7 rounded-full bg-[#ff2a85] transition"></button>
-            <button type="button" data-color="#00e5ff" class="pen-color w-7 h-7 rounded-full bg-[#00e5ff] transition"></button>
-            <button type="button" data-color="#a855f7" class="pen-color w-7 h-7 rounded-full bg-[#a855f7] transition"></button>
-            <button type="button" data-color="#22c55e" class="pen-color w-7 h-7 rounded-full bg-[#22c55e] transition"></button>
-            <button type="button" data-color="#ffffff" class="pen-color w-7 h-7 rounded-full bg-white border border-neutral-500 transition"></button>
-            <button type="button" data-color="#111111" class="pen-color w-7 h-7 rounded-full bg-[#111111] border border-neutral-500 transition"></button>
-          </div>
-          <div class="flex items-center gap-3">
-            <label class="flex items-center gap-1.5 text-xs text-neutral-300 font-semibold">
-              <span>Grosor:</span>
-              <input id="pen-size-slider" type="range" min="4" max="28" value="11" class="w-20 sm:w-24 accent-amber-400 cursor-pointer">
-            </label>
-            <button type="button" id="pen-glow-toggle" class="text-xs bg-neutral-800 border border-neutral-600 text-neutral-200 px-3 py-1.5 rounded-lg font-bold transition">
-              ✨ Neón: OFF
-            </button>
-          </div>
-        </div>
-
-        <!-- PANEL 3: STICKERS CATEGORIZADOS -->
-        <div id="tab-panel-stickers" class="tool-panel hidden flex flex-col gap-1.5">
-          <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            <button type="button" data-scat="party" class="scat-btn bg-amber-400/25 text-amber-300 border border-amber-400/50 text-[11px] font-bold px-2.5 py-1 rounded-lg shrink-0">🎉 Fiesta</button>
-            <button type="button" data-scat="props" class="scat-btn bg-neutral-800 text-neutral-300 text-[11px] font-bold px-2.5 py-1 rounded-lg shrink-0">🕶️ Props</button>
-            <button type="button" data-scat="love" class="scat-btn bg-neutral-800 text-neutral-300 text-[11px] font-bold px-2.5 py-1 rounded-lg shrink-0">❤️ Amor</button>
-            <button type="button" data-scat="fun" class="scat-btn bg-neutral-800 text-neutral-300 text-[11px] font-bold px-2.5 py-1 rounded-lg shrink-0">😂 Reacciones</button>
-            <button type="button" id="vip-tab-label-btn" data-scat="badges" class="scat-btn bg-neutral-800 text-neutral-300 text-[11px] font-bold px-2.5 py-1 rounded-lg shrink-0">🏷️ Frases VIP</button>
-            <span class="text-[11px] text-neutral-400 ml-auto hidden sm:inline">Toca un sticker para añadirlo y enfocar edición</span>
-          </div>
-          <div id="sticker-tray" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-            <!-- Generado dinámicamente -->
-          </div>
-        </div>
-
-        <!-- PANEL 4: DEDICATORIA ESCRITA (LIBRO DE VISITAS DIGITAL) -->
-        <div id="tab-panel-dedication" class="tool-panel hidden flex flex-wrap items-center gap-2 py-0.5">
-          <input type="text" id="dedication-author-input" maxlength="28" placeholder="Tu nombre (Ej: Familia Pérez)" class="w-40 sm:w-48 bg-black border border-neutral-700 rounded-xl px-3 py-1.5 text-xs sm:text-sm text-white focus:border-amber-400 focus:outline-none">
-          <input type="text" id="dedication-msg-input" maxlength="90" placeholder="Escribe un mensaje bonito para el evento..." class="flex-1 min-w-[180px] bg-black border border-neutral-700 rounded-xl px-3 py-1.5 text-xs sm:text-sm text-white focus:border-amber-400 focus:outline-none">
-          <button type="button" id="apply-dedication-btn" class="bg-amber-400 hover:bg-amber-300 text-black text-xs font-black px-3.5 py-2 rounded-xl transition shrink-0">
-            💌 Estampar y Guardar
-          </button>
-          <button type="button" id="clear-dedication-btn" class="bg-neutral-800 hover:bg-neutral-700 text-neutral-300 text-xs font-bold px-2.5 py-2 rounded-xl transition shrink-0">
-            Quitar
-          </button>
-        </div>
-      </div>
-
-      <!-- Botones Principales de Acción -->
-      <div class="grid grid-cols-2 sm:grid-cols-6 gap-2 w-full">
-        <button type="button" id="retake-all-btn" class="bg-neutral-800 hover:bg-neutral-700 active:scale-95 border border-neutral-600 text-amber-300 font-bold py-2.5 px-2 rounded-xl transition text-xs sm:text-sm flex items-center justify-center gap-1">
-          <span>📸</span> Repetir Todo
-        </button>
-        <button type="button" id="qr-btn" class="bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white font-bold py-2.5 px-2 rounded-xl shadow-lg transition text-xs sm:text-sm flex items-center justify-center gap-1">
-          <span>📱</span> QR
-        </button>
-        <button type="button" id="print-btn" class="bg-white hover:bg-neutral-200 active:scale-95 text-black font-bold py-2.5 px-2 rounded-xl shadow-lg transition text-xs sm:text-sm flex items-center justify-center gap-1">
-          <span>🖨️</span> Imprimir
-        </button>
-        <button type="button" id="download-current-btn" class="bg-amber-400 hover:bg-amber-300 active:scale-95 text-black font-extrabold py-2.5 px-2 rounded-xl shadow-lg transition text-xs sm:text-sm flex items-center justify-center gap-1">
-          <span>💾</span> Guardar Esta
-        </button>
-        <button type="button" id="download-pack-btn" class="bg-gradient-to-r from-orange-500 to-pink-500 hover:brightness-110 active:scale-95 text-white font-extrabold py-2.5 px-2 rounded-xl shadow-lg transition text-xs sm:text-sm flex items-center justify-center gap-1">
-          <span>📦</span> Pack 4 Fotos
-        </button>
-        <button type="button" id="restart-btn" class="bg-neutral-800 hover:bg-neutral-700 active:scale-95 border border-neutral-600 text-white font-bold py-2.5 px-2 rounded-xl transition text-xs sm:text-sm flex items-center justify-center gap-1">
-          <span>🔄</span> Nuevo Turno
-        </button>
-      </div>
-    </div>
-  </section>
-
-  <!-- =========================================================
        MODAL: VISTA ANIMADA (BOOMERANG / GIF SIMULADO)
   ========================================================== -->
   <div id="boomerang-modal" class="fixed inset-0 bg-black/90 backdrop-blur-md z-50 flex items-center justify-center p-4 hidden">
@@ -652,11 +740,11 @@
           <button type="button" id="close-gallery-btn" class="text-neutral-400 hover:text-white text-3xl font-bold leading-none px-1">&times;</button>
         </div>
       </div>
-
-      <!-- Pestañas de Galería: Fotos | Video-Saludos | Libro de Visitas -->
+      <!-- Pestañas de Galería: Fotos | Video-Saludos | Libro de Visitas | Nube Firebase -->
       <div class="flex flex-wrap items-center justify-between gap-2 mb-3 border-b border-neutral-800 pb-2">
-        <div class="flex items-center gap-1.5">
-          <button type="button" data-gtab="photos" class="gal-tab-btn bg-amber-400 text-black text-xs font-black px-3 py-1.5 rounded-xl transition">📸 Todas las Fotos</button>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button type="button" data-gtab="photos" class="gal-tab-btn bg-amber-400 text-black text-xs font-black px-3 py-1.5 rounded-xl transition">📸 Fotos Locales</button>
+          <button type="button" data-gtab="firebase" class="gal-tab-btn bg-neutral-800 text-orange-300 hover:bg-neutral-700 text-xs font-bold px-3 py-1.5 rounded-xl transition">🔥 Nube Firebase (Todas)</button>
           <button type="button" data-gtab="videos" class="gal-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs font-bold px-3 py-1.5 rounded-xl transition">🎥 Video-Saludos</button>
           <button type="button" data-gtab="guestbook" class="gal-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs font-bold px-3 py-1.5 rounded-xl transition">💌 Libro de Visitas</button>
         </div>
@@ -670,76 +758,15 @@
   </div>
 
   <!-- =========================================================
-       MODAL: VISOR AMPLIADO (LIGHTBOX) DE FOTO DESDE GALERÍA
-  ========================================================== -->
-  <div id="photo-lightbox-modal" class="fixed inset-0 bg-black/95 backdrop-blur-md z-[65] flex items-center justify-center p-4 hidden">
-    <div class="bg-neutral-900 border border-amber-400/50 rounded-3xl p-4 sm:p-5 max-w-2xl w-full text-center shadow-2xl flex flex-col gap-3 max-h-[92vh]">
-      <div class="flex items-center justify-between">
-        <h3 id="lightbox-title" class="text-base sm:text-lg font-extrabold text-amber-400">Vista Completa</h3>
-        <button type="button" id="close-lightbox-btn" class="text-neutral-400 hover:text-white text-3xl font-bold leading-none px-1">&times;</button>
-      </div>
-      <div class="flex-1 overflow-hidden flex items-center justify-center bg-black rounded-2xl border border-neutral-800 p-2">
-        <img id="lightbox-img" src="" alt="Foto ampliada" class="max-h-[68vh] w-auto object-contain rounded-xl">
-      </div>
-      <div class="flex gap-2">
-        <button type="button" id="lightbox-download-btn" class="flex-1 bg-amber-400 hover:bg-amber-300 text-black font-black py-3 rounded-xl text-sm transition">
-          💾 Descargar Esta Foto
-        </button>
-        <button type="button" id="lightbox-close-bottom-btn" class="bg-neutral-800 hover:bg-neutral-700 text-white font-bold py-3 px-5 rounded-xl text-sm transition">
-          Volver
-        </button>
-      </div>
-    </div>
-  </div>
-
-  <!-- =========================================================
-       MODAL: VISTA PREVIA DE VIDEO-SALUDO GRABADO
-  ========================================================== -->
-  <div id="video-preview-modal" class="fixed inset-0 bg-black/90 backdrop-blur-md z-50 flex items-center justify-center p-4 hidden">
-    <div class="bg-neutral-900 border border-fuchsia-500/50 rounded-3xl p-5 max-w-md w-full text-center shadow-2xl">
-      <h3 class="text-xl font-extrabold text-fuchsia-400 mb-3">🎥 Tu Video-Saludo</h3>
-      <video id="recorded-greeting-player" controls playsinline class="w-full rounded-2xl border-2 border-fuchsia-400/50 bg-black mb-4 max-h-[48vh]"></video>
-      <div class="grid grid-cols-2 gap-2 mb-2">
-        <button type="button" id="retake-video-btn" class="bg-neutral-800 hover:bg-neutral-700 text-white font-bold py-2.5 rounded-xl text-sm transition">🔁 Grabar Otro</button>
-        <button type="button" id="download-video-btn" class="bg-amber-400 hover:bg-amber-300 text-black font-extrabold py-2.5 rounded-xl text-sm transition">💾 Descargar</button>
-      </div>
-      <button type="button" id="save-video-done-btn" class="w-full bg-emerald-500 hover:bg-emerald-400 text-black font-black py-3 rounded-xl text-sm transition">
-        ✔ Guardar en el Evento y Terminar
-      </button>
-    </div>
-  </div>
-
-  <!-- =========================================================
-       MODAL: CONFIRMACIÓN DE IMPRESIÓN (SEGÚN POLÍTICA CONFIGURADA)
-  ========================================================== -->
-  <div id="print-modal" class="fixed inset-0 bg-black/85 backdrop-blur-sm z-50 flex items-center justify-center p-4 hidden">
-    <div class="bg-neutral-900 border border-amber-400/50 rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl">
-      <h3 class="text-2xl font-extrabold text-amber-400 mb-1">🖨️ Confirmar Impresión</h3>
-      <p id="print-paper-info" class="text-xs text-neutral-400 mb-4">Papel disponible: 100 hojas</p>
-      <div class="bg-black/60 border border-neutral-800 rounded-2xl p-4 mb-5 space-y-1.5">
-        <p id="print-policy-summary" class="text-sm text-white font-bold">Regla activa: 1 copia por foto</p>
-        <p id="print-copies-badge" class="text-2xl font-black text-amber-400">1 copia</p>
-        <p id="print-policy-detail" class="text-[11px] text-neutral-400">Se imprimirá exactamente la cantidad configurada por el organizador.</p>
-      </div>
-      <div class="flex gap-2">
-        <button type="button" id="cancel-print-btn" class="flex-1 bg-neutral-800 hover:bg-neutral-700 text-white font-bold py-3 rounded-xl text-sm transition">Cancelar</button>
-        <button type="button" id="confirm-print-btn" class="flex-1 bg-white hover:bg-neutral-200 text-black font-black py-3 rounded-xl text-sm transition">🖨️ Imprimir Ahora</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- =========================================================
        MODAL: CÓDIGO QR DINÁMICO ÚNICO POR SESIÓN (SIN WHATSAPP)
   ========================================================== -->
   <div id="qr-modal" class="fixed inset-0 bg-black/85 backdrop-blur-sm z-50 flex items-center justify-center p-4 hidden">
     <div class="bg-neutral-900 border border-amber-400/50 rounded-3xl p-6 sm:p-8 max-w-sm w-full text-center shadow-2xl">
-      <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-950/90 border border-indigo-400/50 text-indigo-200 text-xs font-mono font-bold mb-2">
-        <span>🔐</span> <span id="qr-session-badge">Sesión #MB-0000</span>
-      </div>
-      <h3 class="text-2xl font-extrabold text-amber-400 mb-1.5">Escanea tu Foto Única</h3>
-      <p id="qr-subtitle-text" class="text-sm text-neutral-300 mb-4">Apunta con la cámara de tu celular para descargar tu recuerdo.</p>
-      <div id="qrcode-container" class="bg-white p-4 rounded-2xl inline-block mx-auto mb-3 min-h-[210px] min-w-[210px] flex items-center justify-center"></div>
-      <p id="qr-helper-note" class="text-xs text-neutral-400 mb-4">Cada sesión genera un código QR único para su descarga directa.</p>
+      <span id="qr-session-badge" class="inline-block px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 text-xs font-mono font-bold mb-2">Sesión #MB-0000</span>
+      <h3 class="text-2xl font-extrabold text-amber-400 mb-2">Escanea tu Recuerdo</h3>
+      <p id="qr-subtitle-text" class="text-sm text-neutral-300 mb-4">Apunta con la cámara de tu celular para descargar tus fotos privadas.</p>
+      <div id="qrcode-container" class="bg-white p-4 rounded-2xl inline-block mx-auto mb-4 min-h-[220px] min-w-[220px] flex items-center justify-center"></div>
+      <p id="qr-helper-note" class="text-xs text-neutral-400 mb-5">Acceso exclusivo a las fotos de este turno.</p>
       <button type="button" id="close-qr-btn" class="w-full bg-amber-400 hover:bg-amber-300 text-black font-extrabold py-3 rounded-xl transition">
         Listo
       </button>
@@ -747,13 +774,68 @@
   </div>
 
   <!-- =========================================================
-       MODAL: PIN DE OPERADOR (SI ESTÁ ACTIVADO)
+       MODAL: IMPRESIÓN CONTROLADA POR REGLA DEL OPERADOR
+  ========================================================== -->
+  <div id="print-modal" class="fixed inset-0 bg-black/85 backdrop-blur-sm z-50 flex items-center justify-center p-4 hidden">
+    <div class="bg-neutral-900 border border-amber-400/50 rounded-3xl p-6 max-w-sm w-full text-center shadow-2xl space-y-3">
+      <h3 class="text-2xl font-extrabold text-amber-400">🖨️ Confirmar Impresión</h3>
+      <p id="print-paper-info" class="text-xs text-neutral-400 font-semibold">Papel disponible: 100 hojas</p>
+      <div class="bg-black/60 border border-neutral-800 rounded-2xl p-3.5 space-y-1.5">
+        <p id="print-policy-summary" class="text-xs font-bold text-amber-300">Regla activa: 1 copia por foto</p>
+        <div id="print-copies-badge" class="text-3xl font-black text-white">1 copia</div>
+        <p id="print-policy-detail" class="text-[11px] text-neutral-400">Se imprimirá exactamente la cantidad permitida en ajustes.</p>
+      </div>
+      <div class="flex gap-2 pt-2">
+        <button type="button" id="cancel-print-btn" class="flex-1 bg-neutral-800 hover:bg-neutral-700 text-white font-bold py-3 rounded-xl text-sm transition">Cancelar</button>
+        <button type="button" id="confirm-print-btn" class="flex-1 bg-amber-400 hover:bg-amber-300 text-black font-black py-3 rounded-xl text-sm transition">🖨️ Imprimir Ahora</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       MODAL: VISOR AMPLIADO (LIGHTBOX) DE FOTOS EN GALERÍA
+  ========================================================== -->
+  <div id="photo-lightbox-modal" class="fixed inset-0 bg-black/95 backdrop-blur-md z-[65] flex items-center justify-center p-4 hidden">
+    <div class="bg-neutral-900 border border-amber-400/50 rounded-3xl p-4 sm:p-5 max-w-2xl w-full shadow-2xl flex flex-col gap-3 max-h-[92vh]">
+      <div class="flex items-center justify-between gap-2">
+        <h3 id="lightbox-title" class="text-sm sm:text-lg font-extrabold text-amber-400 truncate">Vista Ampliada</h3>
+        <button type="button" id="close-lightbox-btn" class="text-neutral-400 hover:text-white text-3xl font-bold leading-none px-1">&times;</button>
+      </div>
+      <div class="flex-1 min-h-0 flex items-center justify-center bg-black rounded-2xl overflow-hidden border border-neutral-800">
+        <img id="lightbox-img" alt="Foto ampliada" class="max-h-[65vh] w-auto object-contain">
+      </div>
+      <div class="flex gap-2">
+        <button type="button" id="lightbox-download-btn" class="flex-1 bg-amber-400 hover:bg-amber-300 text-black font-black py-3 rounded-xl text-sm transition">💾 Guardar / Descargar Foto</button>
+        <button type="button" id="lightbox-close-bottom-btn" class="bg-neutral-800 hover:bg-neutral-700 text-white font-bold px-5 py-3 rounded-xl text-sm transition">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       MODAL: VISTA PREVIA DE VIDEO-SALUDO GRABADO
+  ========================================================== -->
+  <div id="video-preview-modal" class="fixed inset-0 bg-black/90 backdrop-blur-md z-[60] flex items-center justify-center p-4 hidden">
+    <div class="bg-neutral-900 border border-fuchsia-500/50 rounded-3xl p-5 max-w-md w-full text-center shadow-2xl space-y-3">
+      <h3 class="text-xl font-extrabold text-fuchsia-400">🎥 Revisa tu Video-Saludo</h3>
+      <video id="recorded-greeting-player" controls playsinline class="w-full max-h-72 rounded-2xl bg-black border border-fuchsia-400/40"></video>
+      <div class="grid grid-cols-2 gap-2">
+        <button type="button" id="retake-video-btn" class="bg-neutral-800 hover:bg-neutral-700 text-white font-bold py-2.5 rounded-xl text-xs sm:text-sm transition">🔁 Grabar Otro</button>
+        <button type="button" id="download-video-btn" class="bg-amber-400 hover:bg-amber-300 text-black font-extrabold py-2.5 rounded-xl text-xs sm:text-sm transition">💾 Descargar</button>
+      </div>
+      <button type="button" id="save-video-done-btn" class="w-full bg-gradient-to-r from-fuchsia-600 to-rose-500 hover:brightness-110 text-white font-black py-3 rounded-xl text-sm transition">
+        ✔ Guardar en el Evento y Finalizar
+      </button>
+    </div>
+  </div>
+
+  <!-- =========================================================
+       MODAL: CONTRASEÑA DE ADMINISTRADOR (MENÚ OCULTO)
   ========================================================== -->
   <div id="pin-modal" class="fixed inset-0 bg-black/90 backdrop-blur-md z-[60] flex items-center justify-center p-4 hidden">
     <div class="bg-neutral-900 border border-amber-400/50 rounded-3xl p-6 max-w-xs w-full text-center shadow-2xl">
-      <h3 class="text-xl font-extrabold text-amber-400 mb-2">🔒 Acceso Operador</h3>
-      <p class="text-xs text-neutral-400 mb-4">Ingresa el PIN de 4 dígitos para abrir la configuración.</p>
-      <input id="pin-verify-input" type="password" inputmode="numeric" maxlength="4" placeholder="••••" class="w-full text-center tracking-[0.8em] text-2xl font-black bg-black border border-neutral-700 rounded-xl py-3 text-white focus:border-amber-400 focus:outline-none mb-4">
+      <h3 class="text-xl font-extrabold text-amber-400 mb-2">🔒 Acceso Administrador</h3>
+      <p class="text-xs text-neutral-400 mb-4">Ingresa tu contraseña para mostrar el menú oculto de ajustes y galería.</p>
+      <input id="pin-verify-input" type="password" maxlength="20" placeholder="Contraseña" class="w-full text-center tracking-widest text-xl font-black bg-black border border-neutral-700 rounded-xl py-3 px-3 text-white focus:border-amber-400 focus:outline-none mb-4">
       <div class="flex gap-2">
         <button type="button" id="cancel-pin-btn" class="flex-1 bg-neutral-800 hover:bg-neutral-700 text-white font-bold py-2.5 rounded-xl text-sm">Cancelar</button>
         <button type="button" id="submit-pin-btn" class="flex-1 bg-amber-400 hover:bg-amber-300 text-black font-extrabold py-2.5 rounded-xl text-sm">Entrar</button>
@@ -772,6 +854,73 @@
       </div>
 
       <div class="space-y-4 text-left">
+        <!-- PRIMERA SECCIÓN: MODO ESPEJO Y PANTALLA COMPLETA AL PRINCIPIO -->
+        <div class="bg-cyan-950/35 border border-cyan-500/45 rounded-2xl p-3.5 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-xs uppercase tracking-wider text-cyan-300 font-extrabold">🪞 Modo Espejo y Pantalla Completa</h3>
+              <p id="dual-sync-status" class="text-[11px] text-neutral-300 mt-0.5 font-semibold">⚪ Pantalla Espejo no conectada todavía.</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" id="open-mirror-window-btn" class="bg-cyan-400 hover:bg-cyan-300 text-black text-xs font-black px-3.5 py-2 rounded-xl transition shrink-0">
+                🪟 Abrir Modo Espejo
+              </button>
+              <button type="button" id="fullscreen-top-btn" class="bg-neutral-800 hover:bg-neutral-700 border border-neutral-600 text-white text-xs font-bold px-3 py-2 rounded-xl transition shrink-0">
+                🖥️ Pantalla Completa
+              </button>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <label class="flex items-center justify-between bg-black/60 border border-cyan-500/30 px-3 py-2 rounded-xl text-xs font-semibold text-cyan-200 cursor-pointer">
+              <span>🪞 Cámara solo en Espejo (sin OBS)</span>
+              <input type="checkbox" id="dual-mirror-camera-checkbox" checked class="w-4 h-4 accent-cyan-400">
+            </label>
+            <label class="flex items-center justify-between bg-black/60 border border-neutral-800 px-3 py-2 rounded-xl text-xs font-semibold text-neutral-200 cursor-pointer">
+              <span>🔁 Efecto Espejo en Video</span>
+              <input type="checkbox" id="mirror-checkbox" checked class="w-4 h-4 accent-amber-400">
+            </label>
+          </div>
+          <p class="text-[11px] text-neutral-400">Todos los cambios de fondo, logo, tema, textos y el Video-Saludo se sincronizan en vivo con la ventana del Espejo.</p>
+        </div>
+
+        <!-- SEGUNDA SECCIÓN: FIREBASE NUBE CON AUTO-DETECCIÓN IA Y QR PRIVADO -->
+        <div class="bg-orange-950/25 border border-orange-500/40 rounded-2xl p-3.5 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-xs uppercase tracking-wider text-orange-300 font-extrabold">🔥 Firebase Nube (QR Privado + Compresión HD + Galería Admin)</h3>
+            <span id="firebase-status-badge" class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-neutral-800 text-neutral-300 border border-neutral-700">⚪ Sin configurar</span>
+          </div>
+
+          <div>
+            <label for="firebase-raw-input" class="block text-xs font-semibold text-neutral-300 mb-1">Pega aquí tu código <code class="text-orange-300">firebaseConfig</code> de Firebase Console (la IA extrae todo sola):</label>
+            <textarea id="firebase-raw-input" rows="3" placeholder="Pega aquí const firebaseConfig = { apiKey: '...', projectId: '...', storageBucket: '...', appId: '...' };" class="w-full bg-black border border-neutral-700 rounded-xl px-3 py-2 text-xs font-mono text-white focus:border-orange-400 focus:outline-none"></textarea>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="button" id="ai-detect-firebase-btn" class="flex-1 min-w-[200px] bg-gradient-to-r from-orange-400 to-amber-400 hover:brightness-110 text-black text-xs font-black py-2.5 px-3.5 rounded-xl transition">
+              🤖 Auto-Detectar y Conectar Firebase
+            </button>
+            <button type="button" id="clear-firebase-btn" class="bg-neutral-800 hover:bg-neutral-700 border border-neutral-600 text-neutral-200 text-xs font-bold py-2.5 px-3 rounded-xl transition">
+              Limpiar
+            </button>
+          </div>
+
+          <details class="bg-black/45 border border-neutral-800 rounded-xl p-2.5">
+            <summary class="text-[11px] font-bold text-neutral-300 cursor-pointer">Ver / editar parámetros detectados de Firebase y URL pública</summary>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2.5">
+              <input type="text" id="fb-apikey-input" placeholder="apiKey" class="bg-black border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:border-orange-400 focus:outline-none">
+              <input type="text" id="fb-authdomain-input" placeholder="authDomain" class="bg-black border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:border-orange-400 focus:outline-none">
+              <input type="text" id="fb-projectid-input" placeholder="projectId" class="bg-black border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:border-orange-400 focus:outline-none">
+              <input type="text" id="fb-storagebucket-input" placeholder="storageBucket" class="bg-black border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:border-orange-400 focus:outline-none">
+              <input type="text" id="fb-appid-input" placeholder="appId" class="bg-black border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:border-orange-400 focus:outline-none">
+              <input type="text" id="public-app-url-input" placeholder="URL Pública donde subes la app (opcional)" class="bg-black border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:border-orange-400 focus:outline-none">
+            </div>
+          </details>
+
+          <p id="firebase-diag-text" class="text-[11px] text-neutral-400">
+            Al conectarlo, cada sesión comprime las 4 fotos en WebP HD sin pérdida visible, las sube a Firebase, guarda copia local y genera un QR privado exclusivo para ese invitado.
+          </p>
+        </div>
+
         <!-- Presets Inteligentes con 1 Clic -->
         <div class="bg-black/45 border border-neutral-800 rounded-2xl p-3.5">
           <h3 class="text-xs uppercase tracking-wider text-amber-400 font-extrabold mb-2">⚡ Plantillas Rápidas de Evento (1 clic)</h3>
@@ -964,20 +1113,25 @@
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label class="block text-xs font-semibold text-neutral-300 mb-1">URL Galería para Código QR:</label>
+              <label class="block text-xs font-semibold text-neutral-300 mb-1">URL Galería Respaldo para QR:</label>
               <input type="text" id="qr-url-input" value="https://drive.google.com" class="w-full bg-black border border-neutral-700 rounded-xl px-3 py-2 text-sm text-white focus:border-amber-400 focus:outline-none">
             </div>
             <div>
-              <label class="block text-xs font-semibold text-neutral-300 mb-1">PIN de Seguridad (opcional, 4 dígitos):</label>
-              <input type="text" id="pin-setting-input" maxlength="4" placeholder="Vacío = sin bloqueo" class="w-full bg-black border border-neutral-700 rounded-xl px-3 py-2 text-sm text-white focus:border-amber-400 focus:outline-none">
+              <label class="block text-xs font-semibold text-neutral-300 mb-1">🔒 Contraseña del Menú Oculto:</label>
+              <input type="text" id="pin-setting-input" maxlength="20" value="1234" placeholder="Ej: 1234 (vacío = sin clave)" class="w-full bg-black border border-neutral-700 rounded-xl px-3 py-2 text-sm text-white focus:border-amber-400 focus:outline-none">
             </div>
           </div>
 
-          <!-- Campo de API Key para IA de Visión Avanzada (Hosting Web / Internet) -->
+          <label class="flex items-center justify-between bg-black/60 border border-neutral-800 px-3 py-2 rounded-xl text-xs font-semibold text-neutral-300 cursor-pointer">
+            <span>👻 Botón administrador 100% invisible (3 toques en esquina superior derecha)</span>
+            <input type="checkbox" id="invisible-admin-checkbox" class="w-4 h-4 accent-amber-400">
+          </label>
+
+          <!-- Campo de API Key para IA de Visión Avanzada (Gemini Vision + Auto-Detección Firebase) -->
           <div class="bg-black/60 border border-emerald-500/35 rounded-xl p-3 space-y-2">
             <div class="flex items-center justify-between gap-2">
               <label for="gemini-api-key-input" class="block text-xs font-bold text-emerald-300">
-                🔑 API Key de Gemini Vision (Opcional — para relojes, lentes, prendas y calzado):
+                🔑 API Key de Gemini Vision (Opcional — accesorios, prendas y auto-detección Firebase):
               </label>
               <button type="button" id="test-api-key-btn" class="text-[11px] bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/50 text-emerald-200 font-bold px-2.5 py-1 rounded-lg transition shrink-0">
                 🧪 Probar API
@@ -991,6 +1145,24 @@
             </div>
             <p id="api-key-status" class="text-[11px] text-neutral-400">
               Sin API Key usa IA local (personas y colores). Con tu API Key al subirlo a internet reconoce accesorios y prendas reales con cumplidos neutrales.
+            </p>
+          </div>
+
+          <!-- Selector de 10+ Voces Naturales para la Guía de Poses -->
+          <div class="bg-black/60 border border-amber-400/30 rounded-xl p-3 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <label for="voice-profile-select" class="block text-xs font-bold text-amber-300">
+                🗣️ Voz del Espejo (10+ voces naturales para poses y saludos):
+              </label>
+              <button type="button" id="test-voice-btn" class="text-[11px] bg-amber-400 hover:bg-amber-300 text-black font-black px-2.5 py-1 rounded-lg transition shrink-0">
+                🔊 Probar Voz
+              </button>
+            </div>
+            <select id="voice-profile-select" class="w-full bg-black border border-neutral-700 rounded-xl px-3 py-2 text-sm text-white focus:border-amber-400 focus:outline-none">
+              <option value="auto_natural">✨ Auto Natural (Mejor voz neuronal disponible)</option>
+            </select>
+            <p id="voice-diag-status" class="text-[11px] text-neutral-400">
+              Detectando voces naturales en español de tu navegador (Edge/Chrome Neural)...
             </p>
           </div>
 
@@ -1008,12 +1180,8 @@
               <input type="checkbox" id="sound-checkbox" checked class="w-4 h-4 accent-amber-400">
             </label>
             <label class="flex items-center justify-between bg-black/60 border border-neutral-800 px-3 py-2 rounded-xl text-xs font-semibold text-neutral-300 cursor-pointer">
-              <span>🪞 Espejo</span>
-              <input type="checkbox" id="mirror-checkbox" checked class="w-4 h-4 accent-amber-400">
-            </label>
-            <label class="flex items-center justify-between bg-black/60 border border-neutral-800 px-3 py-2 rounded-xl text-xs font-semibold text-neutral-300 cursor-pointer">
               <span>💾 Auto-guardar</span>
-              <input type="checkbox" id="autosave-checkbox" class="w-4 h-4 accent-amber-400">
+              <input type="checkbox" id="autosave-checkbox" checked class="w-4 h-4 accent-amber-400">
             </label>
             <label class="flex items-center justify-between bg-black/60 border border-neutral-800 px-3 py-2 rounded-xl text-xs font-semibold text-neutral-300 cursor-pointer">
               <span>🎯 Cuadro IA HUD</span>
@@ -1083,33 +1251,20 @@
             <p class="text-[11px] text-neutral-400">Al configurar ImgBB o Cloudinary, cada turno sube automáticamente su foto única con código <code class="text-indigo-300">#MB-XXXX</code> y crea un QR exclusivo para ese invitado.</p>
           </div>
 
-          <!-- Carpeta Local en PC (File System Access API) -->
+          <!-- Carpeta Local en PC (File System Access API con persistencia) -->
           <div class="border-t border-neutral-800 pt-2.5 flex flex-wrap items-center justify-between gap-2">
             <div class="flex-1 min-w-[200px]">
-              <p class="text-xs font-bold text-emerald-300">📁 Auto-guardado en Carpeta Local de tu PC (Chrome/Edge)</p>
-              <p id="local-folder-status" class="text-[11px] text-neutral-400">Sin carpeta local vinculada (se usa galería del navegador + descarga .ZIP).</p>
+              <p class="text-xs font-bold text-emerald-300">📁 Carpeta Local de Guardado en tu PC (Chrome/Edge)</p>
+              <p id="local-folder-status" class="text-[11px] text-neutral-400">Sin carpeta local vinculada (usará Descargas por defecto).</p>
             </div>
-            <button type="button" id="pick-local-folder-btn" class="bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black px-3.5 py-2 rounded-xl transition shrink-0">
-              📂 Elegir Carpeta
-            </button>
-          </div>
-
-          <!-- Modo Doble Pantalla sin OBS -->
-          <div class="border-t border-neutral-800 pt-2.5 space-y-2">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="flex-1 min-w-[200px]">
-                <p class="text-xs font-bold text-cyan-300">🖥️ Modo Doble Pantalla Sin OBS (Espejo Grande + Táctil 15"-24")</p>
-                <p class="text-[11px] text-neutral-400">Solo el Espejo abre la cámara física y envía vista previa + las 3 fotos a esta pantalla táctil.</p>
-                <p id="dual-sync-status" class="text-[11px] text-neutral-400 mt-1 font-semibold">⚪ Pantalla Espejo no conectada todavía.</p>
-              </div>
-              <button type="button" id="open-mirror-window-btn" class="bg-cyan-500 hover:bg-cyan-400 text-black text-xs font-black px-3.5 py-2 rounded-xl transition shrink-0">
-                🪟 Abrir Pantalla Espejo
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" id="pick-local-folder-btn" class="bg-emerald-500 hover:bg-emerald-400 text-black text-xs font-black px-3.5 py-2 rounded-xl transition">
+                📂 Elegir Carpeta
+              </button>
+              <button type="button" id="unlink-local-folder-btn" class="hidden bg-neutral-800 hover:bg-neutral-700 text-neutral-300 text-xs font-bold px-2.5 py-2 rounded-xl border border-neutral-700 transition">
+                Quitar
               </button>
             </div>
-            <label class="flex items-center justify-between bg-black/60 border border-cyan-500/30 px-3 py-2 rounded-xl text-xs font-semibold text-cyan-200 cursor-pointer">
-              <span>🪞 Usar cámara únicamente en la ventana del Espejo (sin instalar OBS)</span>
-              <input type="checkbox" id="dual-mirror-camera-checkbox" class="w-4 h-4 accent-cyan-400">
-            </label>
           </div>
         </div>
 
@@ -1809,6 +1964,11 @@
     const confCtx = confettiCanvas.getContext('2d');
     const printSheetsContainer = document.getElementById('print-sheets-container');
     const dualRoleBadge = document.getElementById('dual-role-badge');
+    const mirrorFullscreenBtn = document.getElementById('mirror-fullscreen-btn');
+    const mirrorShowcaseOverlay = document.getElementById('mirror-showcase-overlay');
+    const mirrorShowcaseImg = document.getElementById('mirror-showcase-img');
+    const mirrorShowcaseBadge = document.getElementById('mirror-showcase-badge');
+    const mirrorShowcaseSub = document.getElementById('mirror-showcase-sub');
     const liveFilterBar = document.getElementById('live-filter-bar');
     const liveArBar = document.getElementById('live-ar-bar');
     const liveSceneBar = document.getElementById('live-scene-bar');
@@ -1818,10 +1978,13 @@
     const finalCanvas = document.getElementById('final-canvas');
     const ctx = finalCanvas.getContext('2d');
     const canvasWrapper = document.getElementById('canvas-wrapper');
+    const resultStudioGrid = document.getElementById('result-studio-grid');
+    const leftEditPanel = document.getElementById('left-edit-panel');
+    const rightActionPanel = document.getElementById('right-action-panel');
+    const autosaveLivePill = document.getElementById('autosave-live-pill');
     const sessionCodePill = document.getElementById('session-code-pill');
     const retakeSingleBtn = document.getElementById('retake-single-btn');
     const idleTimerText = document.getElementById('idle-timer-text');
-    const bottomCreativeArea = document.getElementById('bottom-creative-area');
     const stickerTransformBar = document.getElementById('sticker-transform-bar');
     const stickerScaleSlider = document.getElementById('sticker-scale-slider');
     const stickerRotateSlider = document.getElementById('sticker-rotate-slider');
@@ -1836,10 +1999,15 @@
 
     const flashOverlay = document.getElementById('flash-overlay');
     const toastBox = document.getElementById('toast-box');
+    const adminRevealBtn = document.getElementById('admin-reveal-btn');
     const operatorBar = document.getElementById('operator-bar');
     const galleryCountBadge = document.getElementById('gallery-count-badge');
-
-    // Modales y Controles de Configuración
+    const guestPortalScreen = document.getElementById('guest-portal-screen');
+    const guestPortalCode = document.getElementById('guest-portal-code');
+    const guestPortalTitle = document.getElementById('guest-portal-title');
+    const guestPortalSubtitle = document.getElementById('guest-portal-subtitle');
+    const guestPortalStatus = document.getElementById('guest-portal-status');
+    const guestPortalGrid = document.getElementById('guest-portal-grid');
     const settingsModal = document.getElementById('settings-modal');
     const qrModal = document.getElementById('qr-modal');
     const qrSessionBadge = document.getElementById('qr-session-badge');
@@ -1892,6 +2060,9 @@
     const cameraDiagStatus = document.getElementById('camera-diag-status');
     const switchCameraBtn = document.getElementById('switch-camera-btn');
     const timerInput = document.getElementById('timer-input');
+    const voiceProfileSelect = document.getElementById('voice-profile-select');
+    const testVoiceBtn = document.getElementById('test-voice-btn');
+    const voiceDiagStatus = document.getElementById('voice-diag-status');
     const qrUrlInput = document.getElementById('qr-url-input');
     const pinSettingInput = document.getElementById('pin-setting-input');
     const geminiApiKeyInput = document.getElementById('gemini-api-key-input');
@@ -1911,13 +2082,32 @@
     const cloudinaryCloudInput = document.getElementById('cloudinary-cloud-input');
     const cloudinaryPresetInput = document.getElementById('cloudinary-preset-input');
     const localFolderStatus = document.getElementById('local-folder-status');
+    const unlinkLocalFolderBtn = document.getElementById('unlink-local-folder-btn');
     const dualMirrorCameraCheckbox = document.getElementById('dual-mirror-camera-checkbox');
     const dualSyncStatus = document.getElementById('dual-sync-status');
     const paperCountInput = document.getElementById('paper-count-input');
     const printsUsedStat = document.getElementById('prints-used-stat');
+    const invisibleAdminCheckbox = document.getElementById('invisible-admin-checkbox');
 
-    // Estado de la aplicación
+    // Referencias Firebase Nube
+    const firebaseRawInput = document.getElementById('firebase-raw-input');
+    const firebaseStatusBadge = document.getElementById('firebase-status-badge');
+    const firebaseDiagText = document.getElementById('firebase-diag-text');
+    const fbApiKeyInput = document.getElementById('fb-apikey-input');
+    const fbAuthDomainInput = document.getElementById('fb-authdomain-input');
+    const fbProjectIdInput = document.getElementById('fb-projectid-input');
+    const fbStorageBucketInput = document.getElementById('fb-storagebucket-input');
+    const fbAppIdInput = document.getElementById('fb-appid-input');
+    const publicAppUrlInput = document.getElementById('public-app-url-input');
+
+    // Estado principal de la cabina y Modo Doble Pantalla
     const TOTAL_PHOTOS = 3;
+    const urlParams = new URLSearchParams(window.location.search);
+    const isMirrorDisplayRole = urlParams.get('role') === 'mirror';
+    const dualChannel = typeof BroadcastChannel !== 'undefined'
+      ? new BroadcastChannel('mirror_booth_dual_sync_v2')
+      : null;
+
     let currentStream = null;
     let availableCameras = [];
     let preferredCameraId = '';
@@ -1926,54 +2116,62 @@
     let isCameraActive = false;
     let isCountingDown = false;
     let isVideoGreetingMode = false;
-    let autoSequenceMode = true; // true = 3 fotos seguidas tras pulsar Tomar Foto, false = 1 por 1
+    let autoSequenceMode = true;
     let currentCaptureIndex = 0;
     let retakeIndex = null; // null = sesión completa, 0/1/2 = repetir esa foto puntual
 
-    // Datos de las 3 fotos capturadas: [{ canvas, faceBox, filterId }]
+    // Estado de captura, efectos en vivo, sesión, impresión, carpeta local y videos
     let capturedPhotos = [null, null, null];
     let currentLiveFilterId = 'none';
     let currentArPropId = 'none';
     let currentSceneId = 'none';
-    let ringLightMode = 'off'; // 'off' | 'warm' | 'cool' | 'neon'
-
-    // Estado de Video-Saludo, Libro de Visitas, Impresión y Doble Pantalla
-    let videoGreetings = [];
-    let guestbookEntries = [];
-    let mediaRecorder = null;
-    let recordedChunks = [];
-    let pendingVideoBlob = null;
-    let pendingVideoUrl = null;
-    let videoRecInterval = null;
-    let videoRecSeconds = 15;
-    let activeGalleryTab = 'photos';
-    let printsUsedCount = 0;
+    let ringLightMode = 'off';
     let currentSessionCode = 'MB-0000';
+    let currentSessionToken = '';
     let sessionMaxFacesDetected = 1;
     let sessionPrintedViews = new Set();
     let sessionPrintLocked = false;
     let sessionUploadedUrls = {};
     let localDirectoryHandle = null;
-    let lightboxDownloadData = { url: '', filename: 'MirrorBooth.jpg' };
+    let printsUsedCount = 0;
+    let videoGreetings = [];
+    let guestbookEntries = [];
+    let activeGalleryTab = 'photos';
+    let lightboxDownloadData = { url: '', filename: '' };
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let videoRecInterval = null;
+    let videoRecSeconds = 15;
+    let pendingVideoBlob = null;
+    let pendingVideoUrl = null;
     let mirrorPreviewInterval = null;
-    let pendingRemoteCaptureResolvers = {};
-    let isRemoteDualConnected = false;
-    let mirrorWindowRef = null;
-    const processedSyncIds = new Set();
-
-    // Modo Doble Pantalla (Triple canal: postMessage directo + BroadcastChannel + localStorage)
-    const urlParams = new URLSearchParams(window.location.search);
-    const isMirrorDisplayRole = urlParams.get('role') === 'mirror';
-    let dualChannel = null;
-    try {
-      if (typeof BroadcastChannel !== 'undefined') {
-        dualChannel = new BroadcastChannel('mirror_booth_dual_sync_v2');
-      }
-    } catch (e) {}
+    const pendingRemoteCaptureResolvers = {};
 
     // Estado de la pantalla de resultado (4 vistas independientes con capas no destructivas)
     let activeViewKey = 'collage'; // 'collage' | 'photo0' | 'photo1' | 'photo2'
     let viewStates = {};
+    let hasUnsavedEdits = false;
+    let sessionAutoSavedOnce = false;
+    let isAutoSavingNow = false;
+    let mirrorShowcaseTimers = [];
+    let availableSpeechVoices = [];
+    let selectedVoiceProfileId = 'auto_natural';
+    let isRemoteDualConnected = false;
+    let mirrorWindowRef = null;
+    const processedSyncIds = new Set();
+
+    // Estado Admin Oculto, Gemini Model Auto-Fallback y Firebase
+    let isAdminMenuUnlocked = false;
+    let adminSecretTapCount = 0;
+    let adminSecretTapTimer = null;
+    let workingGeminiModel = 'gemini-2.5-flash';
+    let firebaseAppInstance = null;
+    let firebaseDb = null;
+    let firebaseStorage = null;
+    let isFirebaseConnected = false;
+    let firebaseCloudSessions = [];
+    let mirrorRemoteVideoRecTimer = null;
+    let isRemoteMirrorRecording = false;
     let activeToolTab = 'filters'; // 'filters' | 'draw' | 'stickers' | 'dedication'
     let activeStickerCategory = 'party';
     let selectedStickerId = null;
@@ -2048,18 +2246,161 @@
       } catch (e) {}
     }
 
-    function speakText(text) {
-      if (!voiceCheckbox.checked) return;
+    // =========================================================================
+    // MOTOR DE 10+ VOCES NATURALES EN ESPAÑOL (NO ROBÓTICAS)
+    // =========================================================================
+    const VOICE_PROFILES = [
+      { id: 'auto_natural',   label: '✨ 1. Auto Natural (Mejor voz neuronal)', gender: 'any',    region: 'any', rate: 1.00, pitch: 1.00 },
+      { id: 'sofia_elegante', label: '👩 2. Sofía Elegante (Femenina cálida)',  gender: 'female', region: 'latam', rate: 0.96, pitch: 1.02 },
+      { id: 'camila_festiva', label: '💃 3. Camila Festiva (Femenina alegre)',  gender: 'female', region: 'latam', rate: 1.06, pitch: 1.06 },
+      { id: 'valentina_glam', label: '👑 4. Valentina Gala (Femenina suave)',   gender: 'female', region: 'any', rate: 0.94, pitch: 0.98 },
+      { id: 'elena_espana',   label: '🇪🇸 5. Elena España (Femenina clara)',    gender: 'female', region: 'es',  rate: 1.00, pitch: 1.01 },
+      { id: 'lucia_dulce',    label: '🌸 6. Lucía Dulce (Femenina amigable)',   gender: 'female', region: 'any', rate: 0.98, pitch: 1.08 },
+      { id: 'diego_host',     label: '🎩 7. Diego Anfitrión (Masculina cálida)',gender: 'male',   region: 'latam', rate: 0.98, pitch: 0.97 },
+      { id: 'mateo_dj',       label: '🎧 8. Mateo Fiesta (Masculina dinámica)', gender: 'male',   region: 'latam', rate: 1.06, pitch: 1.02 },
+      { id: 'carlos_gala',    label: '🎙️ 9. Carlos Gala (Masculina profunda)', gender: 'male',   region: 'any', rate: 0.93, pitch: 0.92 },
+      { id: 'alvaro_espana',  label: '🇪🇸 10. Álvaro España (Masculina clara)', gender: 'male',   region: 'es',  rate: 1.00, pitch: 0.98 }
+    ];
+
+    function scoreSpanishVoiceNaturalness(voice) {
+      const name = (voice.name || '').toLowerCase();
+      const lang = (voice.lang || '').toLowerCase();
+      let score = 0;
+      if (lang.startsWith('es')) score += 40;
+      if (/natural|neural|online/i.test(name)) score += 60;
+      if (/google/i.test(name)) score += 45;
+      if (/microsoft/i.test(name)) score += 35;
+      if (/paulina|m[oó]nica|dalia|paloma|elena|salom[eé]|sabina|jorge|[aá]lvaro|alonso|diego|raul|helena|laura|ximena|camila|sof[ií]a/i.test(name)) score += 25;
+      if (/espeak|festival|compact/i.test(name)) score -= 35;
+      if (!voice.localService) score += 12;
+      return score;
+    }
+
+    function detectVoiceGenderHint(voice) {
+      const n = (voice.name || '').toLowerCase();
+      if (/jorge|[aá]lvaro|pablo|diego|carlos|mateo|raul|alberto|tomas|alonso|emilio|gerardo|enrique|male|hombre|masculin/i.test(n)) {
+        return 'male';
+      }
+      if (/dalia|paulina|m[oó]nica|elena|sabina|paloma|helena|laura|sof[ií]a|camila|valentina|salom[eé]|luc[ií]a|mar[ií]a|ximena|andrea|catalina|female|mujer|femenin/i.test(n)) {
+        return 'female';
+      }
+      return 'unknown';
+    }
+
+    function loadAvailableSystemVoices() {
+      if (!('speechSynthesis' in window)) return;
+      const all = window.speechSynthesis.getVoices() || [];
+      const spanish = all
+        .filter(v => (v.lang || '').toLowerCase().startsWith('es'))
+        .sort((a, b) => scoreSpanishVoiceNaturalness(b) - scoreSpanishVoiceNaturalness(a));
+      availableSpeechVoices = spanish.length ? spanish : all;
+      populateVoiceSelector();
+    }
+
+    function populateVoiceSelector() {
+      if (!voiceProfileSelect) return;
+      const currentVal = selectedVoiceProfileId || voiceProfileSelect.value || 'auto_natural';
+      voiceProfileSelect.innerHTML = '';
+
+      const groupPresets = document.createElement('optgroup');
+      groupPresets.label = '🎭 10 Estilos de Voz Natural (Recomendados)';
+      VOICE_PROFILES.forEach(p => {
+        const opt = document.createElement('option');
+        opt.value = p.id;
+        opt.textContent = p.label;
+        groupPresets.appendChild(opt);
+      });
+      voiceProfileSelect.appendChild(groupPresets);
+
+      if (availableSpeechVoices.length) {
+        const groupSystem = document.createElement('optgroup');
+        groupSystem.label = `🎙️ Voces Reales Detectadas en tu PC (${availableSpeechVoices.length})`;
+        availableSpeechVoices.slice(0, 18).forEach((v) => {
+          const opt = document.createElement('option');
+          opt.value = `sys::${v.voiceURI || v.name}`;
+          const isNatural = /natural|neural|online|google/i.test(v.name) ? '⭐ ' : '';
+          opt.textContent = `${isNatural}${v.name} (${v.lang})`;
+          groupSystem.appendChild(opt);
+        });
+        voiceProfileSelect.appendChild(groupSystem);
+      }
+
+      // Restaurar selección guardada
+      const exists = Array.from(voiceProfileSelect.options).some(o => o.value === currentVal);
+      voiceProfileSelect.value = exists ? currentVal : 'auto_natural';
+      selectedVoiceProfileId = voiceProfileSelect.value;
+
+      if (voiceDiagStatus) {
+        const neuralCount = availableSpeechVoices.filter(v => /natural|neural|online|google/i.test(v.name)).length;
+        voiceDiagStatus.textContent = availableSpeechVoices.length
+          ? `✅ ${availableSpeechVoices.length} voces en español detectadas (${neuralCount} neuronales/HD). Usa Edge o Chrome para máxima naturalidad.`
+          : '⚠️ El navegador aún está cargando las voces del sistema; toca «🔊 Probar Voz».';
+      }
+    }
+
+    function pickBestVoiceForProfile(profileId) {
+      if (!availableSpeechVoices.length && 'speechSynthesis' in window) {
+        const raw = window.speechSynthesis.getVoices() || [];
+        availableSpeechVoices = raw
+          .filter(v => (v.lang || '').toLowerCase().startsWith('es'))
+          .sort((a, b) => scoreSpanishVoiceNaturalness(b) - scoreSpanishVoiceNaturalness(a));
+      }
+
+      if (profileId && profileId.startsWith('sys::')) {
+        const uri = profileId.slice(5);
+        const exact = availableSpeechVoices.find(v => (v.voiceURI || v.name) === uri);
+        return { voice: exact || availableSpeechVoices[0] || null, rate: 1.0, pitch: 1.0 };
+      }
+
+      const profile = VOICE_PROFILES.find(p => p.id === profileId) || VOICE_PROFILES[0];
+      let pool = availableSpeechVoices.slice();
+
+      if (profile.gender !== 'any') {
+        const byGender = pool.filter(v => detectVoiceGenderHint(v) === profile.gender);
+        if (byGender.length) pool = byGender;
+      }
+      if (profile.region === 'es') {
+        const byEs = pool.filter(v => /es-es/i.test(v.lang));
+        if (byEs.length) pool = byEs;
+      } else if (profile.region === 'latam') {
+        const byLat = pool.filter(v => /es-(mx|us|419|co|ar|pa|cl|pe|ve|cr)/i.test(v.lang));
+        if (byLat.length) pool = byLat;
+      }
+
+      // Variar suavemente entre las mejores voces reales si hay varias disponibles para que los 10 estilos suenen distintos
+      const profileIdx = Math.max(0, VOICE_PROFILES.findIndex(p => p.id === profile.id));
+      const chosenVoice = pool.length ? pool[profileIdx % Math.min(pool.length, 4)] : (availableSpeechVoices[0] || null);
+
+      return {
+        voice: chosenVoice,
+        rate: profile.rate,
+        pitch: profile.pitch
+      };
+    }
+
+    function speakText(text, forceSpeak = false) {
+      if (!forceSpeak && !voiceCheckbox.checked) return;
+      if (!text || !('speechSynthesis' in window)) return;
       try {
-        if ('speechSynthesis' in window) {
-          window.speechSynthesis.cancel();
-          const utter = new SpeechSynthesisUtterance(text);
-          utter.lang = 'es-ES';
-          utter.rate = 1.05;
-          utter.pitch = 1.02;
-          window.speechSynthesis.speak(utter);
+        window.speechSynthesis.cancel();
+        if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+        const cfg = pickBestVoiceForProfile(selectedVoiceProfileId);
+        const utter = new SpeechSynthesisUtterance(text);
+        if (cfg.voice) {
+          utter.voice = cfg.voice;
+          utter.lang = cfg.voice.lang || 'es-ES';
+        } else {
+          utter.lang = 'es-MX';
         }
+        utter.rate = cfg.rate;
+        utter.pitch = cfg.pitch;
+        utter.volume = 1;
+        window.speechSynthesis.speak(utter);
       } catch (e) {}
+    }
+
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.onvoiceschanged = loadAvailableSystemVoices;
     }
 
     function showToast(msg, duration = 3000) {
@@ -2135,7 +2476,7 @@
 
     function broadcastFullConfigToMirror() {
       if (isMirrorDisplayRole) return;
-      sendDualSync('syncConfig', {
+      const fullPayload = {
         theme: themeSelect.value,
         attractStyle: attractStyleSelect.value,
         badge: welcomeBadgeInput.value,
@@ -2148,6 +2489,7 @@
         aiFraming: aiFramingCheckbox.checked,
         aiHud: aiHudCheckbox.checked,
         confettiEnabled: confettiCheckbox.checked,
+        videoGreetingEnabled: videoGreetingCheckbox.checked,
         ringLight: ringLightMode,
         filterId: currentLiveFilterId,
         arPropId: currentArPropId,
@@ -2156,7 +2498,14 @@
         cameraLabel: preferredCameraLabel || '',
         customBgDataUrl: customBgDataUrl || null,
         customLogoDataUrl: customLogoDataUrl || null
-      }, { heavy: Boolean(customBgDataUrl || customLogoDataUrl) });
+      };
+      // Envío completo por postMessage + BroadcastChannel (soporta imágenes de fondo y logo en vivo)
+      sendDualSync('syncConfig', fullPayload, { heavy: true });
+      // Envío ligero adicional por localStorage por si el Espejo se abrió en pestaña separada sin opener
+      const litePayload = { ...fullPayload };
+      delete litePayload.customBgDataUrl;
+      delete litePayload.customLogoDataUrl;
+      sendDualSync('syncConfig', litePayload, { heavy: false });
     }
 
     function generateUniqueSessionCode() {
@@ -2166,6 +2515,645 @@
         code += chars[Math.floor(Math.random() * chars.length)];
       }
       return `MB-${code}`;
+    }
+
+    function generatePrivateSessionToken() {
+      const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let out = '';
+      for (let i = 0; i < 16; i++) {
+        out += chars[Math.floor(Math.random() * chars.length)];
+      }
+      return out;
+    }
+
+    // =========================================================================
+    // PERSISTENCIA DE CARPETA LOCAL EN INDEXEDDB + GUARDADO AUTOMÁTICO TOTAL
+    // =========================================================================
+    function openFolderHandleDB() {
+      return new Promise((resolve, reject) => {
+        if (!window.indexedDB) return reject(new Error('NoIDB'));
+        const req = indexedDB.open('MirrorBoothLocalFS_v1', 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('handles')) db.createObjectStore('handles');
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function persistLocalFolderHandle(handle) {
+      try {
+        const db = await openFolderHandleDB();
+        const tx = db.transaction('handles', 'readwrite');
+        if (handle) tx.objectStore('handles').put(handle, 'selectedFolder');
+        else tx.objectStore('handles').delete('selectedFolder');
+      } catch (e) {}
+    }
+
+    async function restoreLocalFolderHandle() {
+      try {
+        const db = await openFolderHandleDB();
+        const handle = await new Promise((resolve) => {
+          const tx = db.transaction('handles', 'readonly');
+          const req = tx.objectStore('handles').get('selectedFolder');
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => resolve(null);
+        });
+        if (!handle) return;
+        localDirectoryHandle = handle;
+        const perm = await handle.queryPermission({ mode: 'readwrite' }).catch(() => 'prompt');
+        updateLocalFolderUI(perm === 'granted');
+      } catch (e) {}
+    }
+
+    function updateLocalFolderUI(hasPermissionNow = true) {
+      if (!localDirectoryHandle) {
+        localFolderStatus.textContent = 'Sin carpeta local vinculada (usará Descargas por defecto).';
+        localFolderStatus.className = 'text-[11px] text-neutral-400';
+        if (unlinkLocalFolderBtn) unlinkLocalFolderBtn.classList.add('hidden');
+        return;
+      }
+      if (unlinkLocalFolderBtn) unlinkLocalFolderBtn.classList.remove('hidden');
+      if (hasPermissionNow) {
+        localFolderStatus.textContent = `✅ Guardando directo en carpeta: «${localDirectoryHandle.name}» (sin usar Descargas)`;
+        localFolderStatus.className = 'text-[11px] text-emerald-400 font-semibold';
+      } else {
+        localFolderStatus.textContent = `📁 Carpeta recordada: «${localDirectoryHandle.name}» (toca Elegir Carpeta o guarda una foto para reactivar permiso)`;
+        localFolderStatus.className = 'text-[11px] text-amber-300 font-semibold';
+      }
+    }
+
+    async function ensureLocalFolderPermission(allowPrompt = false) {
+      if (!localDirectoryHandle) return false;
+      try {
+        const current = await localDirectoryHandle.queryPermission({ mode: 'readwrite' });
+        if (current === 'granted') {
+          updateLocalFolderUI(true);
+          return true;
+        }
+        if (allowPrompt) {
+          const asked = await localDirectoryHandle.requestPermission({ mode: 'readwrite' });
+          updateLocalFolderUI(asked === 'granted');
+          return asked === 'granted';
+        }
+        return false;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    async function writeBlobToLocalFolder(blob, fileName, subFolderName = '') {
+      const okPerm = await ensureLocalFolderPermission(false);
+      if (!okPerm || !localDirectoryHandle) return false;
+      try {
+        let targetDir = localDirectoryHandle;
+        if (subFolderName) {
+          targetDir = await localDirectoryHandle.getDirectoryHandle(subFolderName, { create: true });
+        }
+        const fileHandle = await targetDir.getFileHandle(fileName, { create: true });
+        const writable = await fileHandle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        return true;
+      } catch (err) {
+        return false;
+      }
+    }
+
+    async function saveCanvasToLocalFolder(canvasEl, fileName, subFolderName = '') {
+      if (!localDirectoryHandle) return false;
+      try {
+        const blob = await new Promise(resolve => canvasEl.toBlob(resolve, 'image/jpeg', 0.93));
+        if (!blob) return false;
+        return await writeBlobToLocalFolder(blob, fileName, subFolderName);
+      } catch (err) {
+        return false;
+      }
+    }
+
+    async function saveDataUrlOrCanvasSmart(sourceCanvasOrUrl, fileName, subFolderName = '', allowPermissionPrompt = true) {
+      if (localDirectoryHandle) {
+        const permitted = await ensureLocalFolderPermission(allowPermissionPrompt);
+        if (permitted) {
+          let blob = null;
+          if (typeof sourceCanvasOrUrl === 'string') {
+            blob = await fetch(sourceCanvasOrUrl).then(r => r.blob()).catch(() => null);
+          } else {
+            blob = await new Promise(resolve => sourceCanvasOrUrl.toBlob(resolve, 'image/jpeg', 0.93));
+          }
+          if (blob) {
+            const wrote = await writeBlobToLocalFolder(blob, fileName, subFolderName);
+            if (wrote) return { savedToFolder: true, folderName: localDirectoryHandle.name };
+          }
+        }
+      }
+      // Respaldo a Descargas solo si no hay carpeta vinculada
+      const a = document.createElement('a');
+      a.download = fileName;
+      a.href = typeof sourceCanvasOrUrl === 'string'
+        ? sourceCanvasOrUrl
+        : sourceCanvasOrUrl.toDataURL('image/jpeg', 0.93);
+      a.click();
+      return { savedToFolder: false, folderName: '' };
+    }
+
+    async function saveCurrentSessionToLocalFolder(allowPrompt = false) {
+      if (!localDirectoryHandle || !capturedPhotos[0]) return false;
+      const permitted = await ensureLocalFolderPermission(allowPrompt);
+      if (!permitted) return false;
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const subFolder = `Sesion_${currentSessionCode}`;
+      const prefix = `${currentSessionCode}_${stamp}`;
+      const views = [
+        { key: 'collage', name: `${prefix}_04_Collage.jpg` },
+        { key: 'photo0', name: `${prefix}_01_Foto1.jpg` },
+        { key: 'photo1', name: `${prefix}_02_Foto2.jpg` },
+        { key: 'photo2', name: `${prefix}_03_Foto3.jpg` }
+      ];
+      let savedCount = 0;
+      for (const v of views) {
+        const clean = renderCleanExportCanvas(v.key);
+        const ok = await saveCanvasToLocalFolder(clean, v.name, subFolder);
+        if (ok) savedCount++;
+      }
+      if (savedCount > 0) {
+        showToast(`📁 ${savedCount} fotos guardadas en «${localDirectoryHandle.name}/${subFolder}»`, 3000);
+        return true;
+      }
+      return false;
+    }
+
+    // =========================================================================
+    // FIREBASE NUBE: AUTO-DETECCIÓN IA, COMPRESIÓN HD SIN PÉRDIDA Y QR PRIVADO
+    // =========================================================================
+    function getFirebaseConfigFromInputs() {
+      const cfg = {
+        apiKey: (fbApiKeyInput.value || '').trim(),
+        authDomain: (fbAuthDomainInput.value || '').trim(),
+        projectId: (fbProjectIdInput.value || '').trim(),
+        storageBucket: (fbStorageBucketInput.value || '').trim(),
+        appId: (fbAppIdInput.value || '').trim()
+      };
+      if (!cfg.apiKey || !cfg.projectId) return null;
+      if (!cfg.authDomain) cfg.authDomain = `${cfg.projectId}.firebaseapp.com`;
+      if (!cfg.storageBucket) cfg.storageBucket = `${cfg.projectId}.firebasestorage.app`;
+      return cfg;
+    }
+
+    function updateFirebaseStatusUI(connected, msg = '') {
+      isFirebaseConnected = connected;
+      if (connected) {
+        firebaseStatusBadge.textContent = '🟢 Conectado';
+        firebaseStatusBadge.className = 'text-[11px] font-black px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/50';
+        firebaseDiagText.textContent = msg || '✅ Firebase listo: compresión WebP HD, QR privado por invitado y Galería Nube activos.';
+        firebaseDiagText.className = 'text-[11px] text-emerald-400';
+      } else if (msg) {
+        firebaseStatusBadge.textContent = '⚠️ Revisar';
+        firebaseStatusBadge.className = 'text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/50';
+        firebaseDiagText.textContent = msg;
+        firebaseDiagText.className = 'text-[11px] text-amber-300';
+      } else {
+        firebaseStatusBadge.textContent = '⚪ Sin configurar';
+        firebaseStatusBadge.className = 'text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-neutral-800 text-neutral-300 border border-neutral-700';
+        firebaseDiagText.textContent = 'Al conectarlo, cada sesión comprime las 4 fotos en WebP HD sin pérdida visible, las sube a Firebase, guarda copia local y genera un QR privado exclusivo para ese invitado.';
+        firebaseDiagText.className = 'text-[11px] text-neutral-400';
+      }
+    }
+
+    function initFirebaseConnection(configObj = null) {
+      const cfg = configObj || getFirebaseConfigFromInputs();
+      if (!cfg) {
+        firebaseDb = null;
+        firebaseStorage = null;
+        updateFirebaseStatusUI(false);
+        return false;
+      }
+      if (typeof firebase === 'undefined' || !firebase.initializeApp) {
+        updateFirebaseStatusUI(false, '⏳ Cargando librería de Firebase (revisa tu internet)...');
+        return false;
+      }
+      try {
+        const appName = 'MirrorBoothCloudApp';
+        const existing = (firebase.apps || []).find(a => a.name === appName);
+        if (existing) {
+          // Si cambió de proyecto, reiniciar instancia
+          const curOpts = existing.options || {};
+          if (curOpts.apiKey !== cfg.apiKey || curOpts.projectId !== cfg.projectId) {
+            existing.delete().catch(() => {});
+            firebaseAppInstance = firebase.initializeApp(cfg, appName + '_' + Date.now());
+          } else {
+            firebaseAppInstance = existing;
+          }
+        } else {
+          firebaseAppInstance = firebase.initializeApp(cfg, appName);
+        }
+        firebaseDb = firebaseAppInstance.firestore();
+        try {
+          firebaseStorage = firebaseAppInstance.storage();
+        } catch (e) {
+          firebaseStorage = null;
+        }
+        updateFirebaseStatusUI(true, `✅ Conectado al proyecto Firebase «${cfg.projectId}».`);
+        return true;
+      } catch (err) {
+        updateFirebaseStatusUI(false, `❌ Error Firebase: ${err?.message || 'verifica tu firebaseConfig'}`);
+        return false;
+      }
+    }
+
+    function parseFirebaseConfigFromText(rawText) {
+      if (!rawText || !rawText.trim()) return null;
+      const text = rawText.trim();
+      // Intento 1: JSON puro
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed && (parsed.apiKey || parsed.projectId)) return parsed;
+      } catch (e) {}
+
+      // Intento 2: Extracción inteligente por expresiones regulares (const firebaseConfig = { ... })
+      const keys = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId', 'databaseURL'];
+      const found = {};
+      keys.forEach(k => {
+        const re = new RegExp(`["']?${k}["']?\\s*[:=]\\s*["'\`]([^"'\`\\s,}]+)["'\`]`, 'i');
+        const m = text.match(re);
+        if (m && m[1]) found[k] = m[1].trim();
+      });
+
+      // Detectar apiKey de Google si viene suelta (AIza...)
+      if (!found.apiKey) {
+        const mKey = text.match(/\b(AIza[0-9A-Za-z\-_]{30,45})\b/);
+        if (mKey) found.apiKey = mKey[1];
+      }
+      // Inferir projectId desde authDomain o storageBucket si falta
+      if (!found.projectId && found.authDomain) {
+        found.projectId = found.authDomain.replace(/\.firebaseapp\.com$/i, '').replace(/\.web\.app$/i, '');
+      }
+      if (!found.projectId && found.storageBucket) {
+        found.projectId = found.storageBucket.replace(/\.appspot\.com$/i, '').replace(/\.firebasestorage\.app$/i, '');
+      }
+      if (found.apiKey && found.projectId) {
+        if (!found.authDomain) found.authDomain = `${found.projectId}.firebaseapp.com`;
+        if (!found.storageBucket) found.storageBucket = `${found.projectId}.firebasestorage.app`;
+        return found;
+      }
+      return null;
+    }
+
+    async function extractFirebaseConfigWithGeminiAI(rawText) {
+      const apiKey = cleanGeminiApiKey(geminiApiKeyInput.value);
+      if (!apiKey) return null;
+      const prompt = `Extrae los campos de configuración de Firebase del siguiente texto y devuelve SOLO un JSON válido con las claves apiKey, authDomain, projectId, storageBucket, appId (sin texto adicional ni markdown):\n\n${rawText}`;
+      const res = await callGeminiWithAutoModel(apiKey, [{ text: prompt }], 250);
+      if (!res.ok || !res.text) return null;
+      const match = res.text.match(/\{[\s\S]*\}/);
+      if (!match) return null;
+      try {
+        const obj = JSON.parse(match[0]);
+        return (obj && obj.apiKey && obj.projectId) ? obj : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    // Compresión inteligente sin pérdida visual apreciable (WebP HD con respaldo JPEG)
+    async function compressCanvasSmart(canvasEl, maxSide = 1600, quality = 0.84) {
+      const w = canvasEl.width;
+      const h = canvasEl.height;
+      const scale = Math.min(1, maxSide / Math.max(w, h));
+      const out = document.createElement('canvas');
+      out.width = Math.round(w * scale);
+      out.height = Math.round(h * scale);
+      const oCtx = out.getContext('2d');
+      oCtx.imageSmoothingEnabled = true;
+      oCtx.imageSmoothingQuality = 'high';
+      oCtx.drawImage(canvasEl, 0, 0, out.width, out.height);
+
+      let blob = await new Promise(resolve => out.toBlob(resolve, 'image/webp', quality));
+      let ext = 'webp';
+      if (!blob || blob.type !== 'image/webp') {
+        blob = await new Promise(resolve => out.toBlob(resolve, 'image/jpeg', Math.min(0.88, quality + 0.03)));
+        ext = 'jpg';
+      }
+      const dataUrl = await new Promise(resolve => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.readAsDataURL(blob);
+      });
+      return { blob, ext, dataUrl, kb: Math.max(1, Math.round(blob.size / 1024)) };
+    }
+
+    function encodeCompactFirebaseForQr() {
+      const cfg = getFirebaseConfigFromInputs();
+      if (!cfg) return '';
+      const mini = {
+        a: cfg.apiKey,
+        d: cfg.authDomain,
+        p: cfg.projectId,
+        s: cfg.storageBucket,
+        i: cfg.appId || ''
+      };
+      try {
+        return btoa(JSON.stringify(mini)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function decodeCompactFirebaseFromQr(encoded) {
+      if (!encoded) return null;
+      try {
+        const pad = encoded.replace(/-/g, '+').replace(/_/g, '/');
+        const mini = JSON.parse(atob(pad));
+        if (!mini || !mini.a || !mini.p) return null;
+        return {
+          apiKey: mini.a,
+          authDomain: mini.d || `${mini.p}.firebaseapp.com`,
+          projectId: mini.p,
+          storageBucket: mini.s || `${mini.p}.firebasestorage.app`,
+          appId: mini.i || ''
+        };
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function buildPrivateGuestQrUrl(sessionDocId, token) {
+      const customBase = (publicAppUrlInput.value || '').trim();
+      const base = (customBase || window.location.href.split('#')[0].split('?')[0]).trim();
+      const fbParam = encodeCompactFirebaseForQr();
+      const sep = base.includes('?') ? '&' : '?';
+      return `${base}${sep}guestSession=${encodeURIComponent(sessionDocId)}&token=${encodeURIComponent(token)}${fbParam ? `&fb=${encodeURIComponent(fbParam)}` : ''}`;
+    }
+
+    async function uploadSessionToFirebase(force = false) {
+      if (!isFirebaseConnected || !firebaseDb || !capturedPhotos[0]) return null;
+      const editSig = `fb_${computeActiveViewEditSignature()}`;
+      if (!force && sessionUploadedUrls[editSig]) {
+        return sessionUploadedUrls[editSig];
+      }
+
+      const docId = `${currentSessionCode}_${Date.now().toString(36)}`;
+      if (!currentSessionToken) currentSessionToken = generatePrivateSessionToken();
+
+      const viewKeys = ['collage', 'photo0', 'photo1', 'photo2'];
+      const uploadedPhotos = {};
+      let totalKB = 0;
+      let usedStorage = false;
+
+      // Paso 1: Intentar subir a Firebase Storage en alta calidad WebP (~130-190 KB c/u)
+      if (firebaseStorage) {
+        try {
+          for (const key of viewKeys) {
+            const clean = renderCleanExportCanvas(key);
+            const comp = await compressCanvasSmart(clean, 1600, 0.84);
+            totalKB += comp.kb;
+            const ref = firebaseStorage.ref().child(`mirror_booth/${docId}/${key}.${comp.ext}`);
+            await ref.put(comp.blob, { contentType: comp.blob.type });
+            uploadedPhotos[key] = await ref.getDownloadURL();
+          }
+          usedStorage = true;
+        } catch (storageErr) {
+          usedStorage = false;
+        }
+      }
+
+      // Paso 2: Respaldo automático en Firestore comprimido (si Storage no está activado aún en el proyecto)
+      if (!usedStorage) {
+        totalKB = 0;
+        for (const key of viewKeys) {
+          const clean = renderCleanExportCanvas(key);
+          const comp = await compressCanvasSmart(clean, 960, 0.72);
+          totalKB += comp.kb;
+          uploadedPhotos[key] = comp.dataUrl;
+        }
+      }
+
+      const sessionDoc = {
+        id: docId,
+        code: currentSessionCode,
+        token: currentSessionToken,
+        eventTitle: eventTitleInput.value || 'Mirror Photo Booth',
+        createdAtMs: Date.now(),
+        createdAtText: new Date().toLocaleString(),
+        sizeKB: totalKB,
+        storageMode: usedStorage ? 'storage' : 'firestore',
+        photos: uploadedPhotos
+      };
+
+      await firebaseDb.collection('mirror_booth_sessions').doc(docId).set(sessionDoc);
+      const guestUrl = buildPrivateGuestQrUrl(docId, currentSessionToken);
+      const result = { docId, token: currentSessionToken, guestUrl, totalKB, usedStorage };
+      sessionUploadedUrls[editSig] = result;
+      return result;
+    }
+
+    async function loadFirebaseCloudGallery() {
+      if (!isFirebaseConnected || !firebaseDb) {
+        firebaseCloudSessions = [];
+        return { ok: false, reason: 'Configura y conecta Firebase en ⚙️ Ajustes para ver la galería en la nube.' };
+      }
+      try {
+        const snap = await firebaseDb
+          .collection('mirror_booth_sessions')
+          .orderBy('createdAtMs', 'desc')
+          .limit(60)
+          .get();
+        firebaseCloudSessions = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        return { ok: true, items: firebaseCloudSessions };
+      } catch (err) {
+        return { ok: false, reason: `Error leyendo Firebase: ${err?.message || 'revisa reglas de Firestore'}` };
+      }
+    }
+
+    async function checkAndRunGuestPortalMode() {
+      const guestSessionId = urlParams.get('guestSession');
+      const guestToken = urlParams.get('token');
+      if (!guestSessionId || !guestToken) return false;
+
+      // Ocultar cabina completa y mostrar únicamente el Portal Privado del invitado
+      [attractScreen, cameraScreen, resultScreen, operatorBar, adminRevealBtn].forEach(el => {
+        if (el) el.classList.add('hidden');
+      });
+      guestPortalScreen.classList.remove('hidden');
+      guestPortalCode.textContent = `🔐 Sesión Privada`;
+
+      const fbEncoded = urlParams.get('fb');
+      const cfg = decodeCompactFirebaseFromQr(fbEncoded) || getFirebaseConfigFromInputs();
+      if (!cfg) {
+        guestPortalStatus.textContent = '❌ Enlace QR incompleto. Solicita al operador volver a generar el código QR.';
+        return true;
+      }
+
+      // Esperar que cargue Firebase SDK defer
+      let tries = 0;
+      while (typeof firebase === 'undefined' && tries < 30) {
+        await sleep(200);
+        tries++;
+      }
+
+      const connected = initFirebaseConnection(cfg);
+      if (!connected || !firebaseDb) {
+        guestPortalStatus.textContent = '⚠️ No se pudo conectar con la nube. Verifica tu conexión a internet y recarga.';
+        return true;
+      }
+
+      try {
+        const docSnap = await firebaseDb.collection('mirror_booth_sessions').doc(guestSessionId).get();
+        if (!docSnap.exists) {
+          guestPortalStatus.textContent = '❌ Esta sesión de fotos no existe o fue eliminada.';
+          return true;
+        }
+        const data = docSnap.data();
+        // Validación estricta de token privado: solo accede quien escaneó ESTE QR
+        if (!data || data.token !== guestToken) {
+          guestPortalStatus.textContent = '🔒 Acceso denegado: el código de seguridad de esta sesión no coincide.';
+          return true;
+        }
+
+        guestPortalCode.textContent = `🔐 Sesión Privada #${data.code || ''}`;
+        guestPortalTitle.textContent = data.eventTitle || 'Tus Fotos del Evento';
+        guestPortalSubtitle.textContent = `Aquí tienes únicamente las 4 fotos de tu turno (${data.createdAtText || ''}).`;
+        guestPortalStatus.classList.add('hidden');
+        guestPortalGrid.classList.remove('hidden');
+        guestPortalGrid.innerHTML = '';
+
+        const entries = [
+          { key: 'collage', label: '🖼️ Collage Final (4ª Foto)', file: `Collage_${data.code || 'Foto'}.webp` },
+          { key: 'photo0', label: '📷 Foto Individual 1', file: `Foto1_${data.code || 'Foto'}.webp` },
+          { key: 'photo1', label: '📷 Foto Individual 2', file: `Foto2_${data.code || 'Foto'}.webp` },
+          { key: 'photo2', label: '📷 Foto Individual 3', file: `Foto3_${data.code || 'Foto'}.webp` }
+        ];
+
+        entries.forEach(entry => {
+          const url = data.photos && data.photos[entry.key];
+          if (!url) return;
+          const card = document.createElement('div');
+          card.className = 'bg-neutral-900 border border-amber-400/35 rounded-2xl p-3 flex flex-col gap-2.5 shadow-xl';
+          card.innerHTML = `
+            <span class="text-xs font-extrabold text-amber-300">${entry.label}</span>
+            <img src="${url}" alt="${entry.label}" class="w-full max-h-80 object-contain rounded-xl bg-black border border-neutral-800">
+            <a href="${url}" download="${entry.file}" target="_blank" rel="noopener" class="w-full bg-amber-400 hover:bg-amber-300 text-black font-black py-2.5 px-4 rounded-xl text-xs sm:text-sm transition text-center">
+              💾 Descargar Foto
+            </a>
+          `;
+          guestPortalGrid.appendChild(card);
+        });
+      } catch (err) {
+        guestPortalStatus.textContent = `⚠️ Error al cargar tus fotos: ${err?.message || 'revisa tu conexión'}`;
+      }
+      return true;
+    }
+
+    // =========================================================================
+    // MENÚ DE ADMINISTRACIÓN OCULTO CON CONTRASEÑA
+    // =========================================================================
+    function updateAdminVisibilityUI() {
+      const onAttract = !attractScreen.classList.contains('hidden');
+      const hiddenTriggerMode = invisibleAdminCheckbox && invisibleAdminCheckbox.checked;
+
+      if (isMirrorDisplayRole || !onAttract) {
+        operatorBar.classList.add('hidden');
+        adminRevealBtn.classList.add('hidden');
+        return;
+      }
+
+      if (isAdminMenuUnlocked) {
+        operatorBar.classList.remove('hidden');
+        adminRevealBtn.classList.add('hidden');
+      } else {
+        operatorBar.classList.add('hidden');
+        adminRevealBtn.classList.remove('hidden');
+        if (hiddenTriggerMode) {
+          adminRevealBtn.className = 'fixed top-0 right-0 z-40 w-16 h-16 opacity-0 cursor-default';
+          adminRevealBtn.textContent = '';
+        } else {
+          adminRevealBtn.className = 'fixed top-3 right-3 z-40 bg-black/30 hover:bg-black/75 backdrop-blur-md border border-white/15 text-white/55 hover:text-amber-300 w-10 h-10 rounded-xl text-base font-bold transition flex items-center justify-center opacity-40 hover:opacity-100';
+          adminRevealBtn.textContent = '🔒';
+        }
+      }
+    }
+
+    function lockAdminMenu() {
+      isAdminMenuUnlocked = false;
+      updateAdminVisibilityUI();
+    }
+
+    function requestAdminAccess(openSettingsImmediately = false) {
+      const configuredPwd = (pinSettingInput.value || '').trim();
+      if (!configuredPwd) {
+        isAdminMenuUnlocked = true;
+        updateAdminVisibilityUI();
+        if (openSettingsImmediately) settingsModal.classList.remove('hidden');
+        return;
+      }
+      pinModal.dataset.openSettingsAfter = openSettingsImmediately ? '1' : '0';
+      pinVerifyInput.value = '';
+      pinModal.classList.remove('hidden');
+      setTimeout(() => pinVerifyInput.focus(), 60);
+    }
+
+    // =========================================================================
+    // GEMINI API KEY: LIMPIEZA + AUTO-DETECCIÓN DE MODELO COMPATIBLE
+    // =========================================================================
+    function cleanGeminiApiKey(raw) {
+      return String(raw || '').replace(/[\s"'`]/g, '').trim();
+    }
+
+    async function callGeminiWithAutoModel(apiKey, parts, maxOutputTokens = 160, signal = undefined) {
+      const cleanedKey = cleanGeminiApiKey(apiKey);
+      const candidates = [
+        workingGeminiModel,
+        'gemini-2.5-flash',
+        'gemini-2.0-flash',
+        'gemini-2.5-flash-lite',
+        'gemini-3-flash-preview',
+        'gemini-1.5-flash'
+      ].filter((m, idx, arr) => m && arr.indexOf(m) === idx);
+
+      let lastErrorMsg = 'No se recibió respuesta válida de Google AI.';
+
+      for (const model of candidates) {
+        try {
+          const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cleanedKey)}`;
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal,
+            body: JSON.stringify({
+              contents: [{ parts }],
+              generationConfig: {
+                temperature: 0.6,
+                maxOutputTokens
+              }
+            })
+          });
+
+          const data = await res.json().catch(() => ({}));
+          if (res.ok) {
+            const text = (data?.candidates?.[0]?.content?.parts || [])
+              .map(p => p.text || '')
+              .join(' ')
+              .trim();
+            workingGeminiModel = model;
+            return { ok: true, model, text };
+          }
+
+          const errMsg = data?.error?.message || `HTTP ${res.status}`;
+          lastErrorMsg = errMsg;
+          // Si la clave en sí es inválida o tiene restricción de dominio, no hace falta seguir probando modelos
+          if (res.status === 400 && /API_KEY_INVALID|API key not valid/i.test(errMsg)) {
+            return { ok: false, error: 'Clave inválida según Google AI Studio. Verifica que no falte ningún carácter.' };
+          }
+          if (res.status === 403) {
+            return { ok: false, error: `Permiso denegado (403): ${errMsg}` };
+          }
+        } catch (err) {
+          if (err && err.name === 'AbortError') return { ok: false, error: 'Cancelado por tiempo de espera' };
+          lastErrorMsg = err?.message || 'Error de red';
+        }
+      }
+      return { ok: false, error: lastErrorMsg };
     }
 
     function getAllowedCopiesForCurrentView() {
@@ -2203,49 +3191,155 @@
       const alreadyPrinted = isCurrentViewAlreadyPrinted();
       if (alreadyPrinted) {
         printBtn.disabled = true;
-        printBtn.className = 'bg-neutral-700 text-neutral-300 font-bold py-2.5 px-2 rounded-xl transition text-xs sm:text-sm flex items-center justify-center gap-1 cursor-not-allowed opacity-75';
-        printBtn.innerHTML = '<span>✅</span> Impresa';
+        printBtn.className = 'bg-neutral-700 text-neutral-300 font-bold py-3 px-3 rounded-xl transition text-xs sm:text-sm flex items-center justify-center gap-2 cursor-not-allowed opacity-75';
+        printBtn.innerHTML = '<span>✅</span> <span>Impresa</span>';
       } else {
         printBtn.disabled = false;
-        printBtn.className = 'bg-white hover:bg-neutral-200 active:scale-95 text-black font-bold py-2.5 px-2 rounded-xl shadow-lg transition text-xs sm:text-sm flex items-center justify-center gap-1';
-        printBtn.innerHTML = '<span>🖨️</span> Imprimir';
+        printBtn.className = 'bg-white hover:bg-neutral-200 active:scale-95 text-black font-extrabold py-3 px-3 rounded-xl shadow-lg transition text-xs sm:text-sm flex items-center justify-center gap-2';
+        printBtn.innerHTML = '<span>🖨️</span> <span>Imprimir</span>';
       }
     }
 
-    async function saveCanvasToLocalFolder(canvasEl, fileName) {
-      if (!localDirectoryHandle) return false;
+    function updateAutosavePillUI(stateText, tone = 'ok') {
+      if (!autosaveLivePill) return;
+      autosaveLivePill.textContent = stateText;
+      if (tone === 'saving') {
+        autosaveLivePill.className = 'text-[10px] font-bold text-amber-300 bg-amber-500/15 border border-amber-400/40 px-2 py-0.5 rounded-full';
+      } else {
+        autosaveLivePill.className = 'text-[10px] font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-400/40 px-2 py-0.5 rounded-full';
+      }
+    }
+
+    // Guarda automáticamente las 4 fotos en la PC (carpeta vinculada o respaldo) Y en Firebase Nube
+    async function autoSaveSessionEverywhere(reason = 'capture') {
+      if (!capturedPhotos[0] || isAutoSavingNow) return;
+      if (reason === 'exit' && sessionAutoSavedOnce && !hasUnsavedEdits) return;
+
+      isAutoSavingNow = true;
+      updateAutosavePillUI('⏳ Guardando...', 'saving');
+      let savedLocalFolder = false;
+      let savedCloud = false;
+
       try {
-        const blob = await new Promise(resolve => canvasEl.toBlob(resolve, 'image/jpeg', 0.92));
-        if (!blob) return false;
-        const fileHandle = await localDirectoryHandle.getFileHandle(fileName, { create: true });
-        const writable = await fileHandle.createWritable();
-        await writable.write(blob);
-        await writable.close();
-        return true;
-      } catch (err) {
-        return false;
+        syncCurrentSessionToGallery();
+
+        // 1) Guardado automático local directo en la carpeta elegida de la computadora
+        if (localDirectoryHandle) {
+          savedLocalFolder = await saveCurrentSessionToLocalFolder(false);
+        } else if (autosaveCheckbox.checked && (!sessionAutoSavedOnce || hasUnsavedEdits)) {
+          // Respaldo automático en la PC si todavía no se ha vinculado una carpeta con File System API
+          const viewsToAutoDl = [
+            { key: 'collage', name: `MirrorBooth_${currentSessionCode}_04_Collage` },
+            { key: 'photo0',  name: `MirrorBooth_${currentSessionCode}_01_Foto1` },
+            { key: 'photo1',  name: `MirrorBooth_${currentSessionCode}_02_Foto2` },
+            { key: 'photo2',  name: `MirrorBooth_${currentSessionCode}_03_Foto3` }
+          ];
+          for (let i = 0; i < viewsToAutoDl.length; i++) {
+            const clean = renderCleanExportCanvas(viewsToAutoDl[i].key);
+            downloadCanvasAsPng(clean, viewsToAutoDl[i].name);
+            await sleep(220);
+          }
+          savedLocalFolder = true;
+        }
+
+        // 2) Subida automática comprimida a Firebase Nube (si está conectado)
+        if (isFirebaseConnected && firebaseDb) {
+          try {
+            const fbRes = await uploadSessionToFirebase(reason === 'exit' && hasUnsavedEdits);
+            if (fbRes) savedCloud = true;
+          } catch (fbErr) {}
+        }
+
+        sessionAutoSavedOnce = true;
+        hasUnsavedEdits = false;
+        if (savedLocalFolder && savedCloud) {
+          updateAutosavePillUI('PC + Firebase ✅', 'ok');
+          if (reason === 'capture') showToast('💾🔥 4 fotos guardadas automáticamente en tu PC y en Firebase', 3400);
+        } else if (savedCloud) {
+          updateAutosavePillUI('Firebase + Galería ✅', 'ok');
+          if (reason === 'capture') showToast('🔥 4 fotos subidas automáticamente a Firebase + Galería', 3200);
+        } else if (savedLocalFolder) {
+          updateAutosavePillUI('Guardado en PC ✅', 'ok');
+        } else {
+          updateAutosavePillUI('En Galería ✅', 'ok');
+        }
+      } finally {
+        isAutoSavingNow = false;
       }
     }
 
-    async function saveCurrentSessionToLocalFolder() {
-      if (!localDirectoryHandle || !capturedPhotos[0]) return;
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-      const prefix = `${currentSessionCode}_${stamp}`;
-      const views = [
-        { key: 'collage', name: `${prefix}_04_Collage.jpg` },
-        { key: 'photo0', name: `${prefix}_01_Foto1.jpg` },
-        { key: 'photo1', name: `${prefix}_02_Foto2.jpg` },
-        { key: 'photo2', name: `${prefix}_03_Foto3.jpg` }
-      ];
-      let savedCount = 0;
-      for (const v of views) {
-        const clean = renderCleanExportCanvas(v.key);
-        const ok = await saveCanvasToLocalFolder(clean, v.name);
-        if (ok) savedCount++;
+    async function finishTurnAndReturnHome() {
+      stopIdleCountdown();
+      exitStickerFocusMode();
+      // Si el invitado editó algo o nunca se guardó, asegurar guardado automático antes de reiniciar
+      if (capturedPhotos[0] && (!sessionAutoSavedOnce || hasUnsavedEdits)) {
+        showToast('💾 Guardando automáticamente las fotos antes de iniciar nuevo turno...', 2200);
+        await autoSaveSessionEverywhere('exit');
       }
-      if (savedCount > 0) {
-        showToast(`📁 ${savedCount} fotos guardadas en tu carpeta local`, 2600);
+      switchScreen(attractScreen);
+    }
+
+    // Vista rápida automática en la pantalla del Espejo (1.8s por foto + 3.2s collage)
+    function stopMirrorQuickShowcase() {
+      mirrorShowcaseTimers.forEach(t => clearTimeout(t));
+      mirrorShowcaseTimers = [];
+      if (mirrorShowcaseOverlay) {
+        mirrorShowcaseOverlay.classList.add('hidden');
       }
+    }
+
+    function playMirrorQuickShowcase(slides) {
+      if (!isMirrorDisplayRole || !slides || !slides.length || !mirrorShowcaseOverlay) return;
+      stopMirrorQuickShowcase();
+      mirrorShowcaseOverlay.classList.remove('hidden');
+
+      let elapsed = 0;
+      slides.forEach((slide) => {
+        const showTimer = setTimeout(() => {
+          if (isCameraActive) {
+            stopMirrorQuickShowcase();
+            return;
+          }
+          mirrorShowcaseBadge.textContent = slide.label || '✨ Tu Recuerdo';
+          mirrorShowcaseSub.textContent = slide.sub || '¡Personaliza y descarga tus fotos en la pantalla táctil!';
+          mirrorShowcaseImg.src = slide.dataUrl;
+          mirrorShowcaseImg.classList.remove('showcase-pop');
+          void mirrorShowcaseImg.offsetWidth;
+          mirrorShowcaseImg.classList.add('showcase-pop');
+        }, elapsed);
+        mirrorShowcaseTimers.push(showTimer);
+        elapsed += (slide.durationMs || 1800);
+      });
+
+      const endTimer = setTimeout(() => {
+        stopMirrorQuickShowcase();
+        if (!isCameraActive) {
+          switchScreen(attractScreen);
+        }
+      }, elapsed);
+      mirrorShowcaseTimers.push(endTimer);
+    }
+
+    function sendQuickShowcaseToMirror() {
+      if (isMirrorDisplayRole || !capturedPhotos[0]) return;
+      try {
+        const makeFastPreview = (viewKey) => {
+          const full = renderCleanExportCanvas(viewKey);
+          const scale = Math.min(1, 960 / Math.max(full.width, full.height));
+          const c = document.createElement('canvas');
+          c.width = Math.round(full.width * scale);
+          c.height = Math.round(full.height * scale);
+          c.getContext('2d').drawImage(full, 0, 0, c.width, c.height);
+          return c.toDataURL('image/jpeg', 0.78);
+        };
+        const slides = [
+          { label: '📸 Foto 1 de 3', sub: '¡Qué gran toma!', dataUrl: makeFastPreview('photo0'), durationMs: 1800 },
+          { label: '📸 Foto 2 de 3', sub: '¡Puro estilo frente al espejo!', dataUrl: makeFastPreview('photo1'), durationMs: 1800 },
+          { label: '📸 Foto 3 de 3', sub: '¡Espectacular!', dataUrl: makeFastPreview('photo2'), durationMs: 1800 },
+          { label: '🖼️ Tu Collage Final', sub: 'Firma, agrega stickers y escanea tu QR en la pantalla táctil ✨', dataUrl: makeFastPreview('collage'), durationMs: 3200 }
+        ];
+        sendDualSync('mirrorShowcase', { slides }, { heavy: true });
+      } catch (e) {}
     }
 
     function updateApiKeyStatusText() {
@@ -2394,7 +3488,10 @@
       });
 
       // Mostrar barra de operador únicamente en pantalla de inicio para evitar superposiciones en edición
-      operatorBar.classList.toggle('hidden', target !== attractScreen || isMirrorDisplayRole);
+      if (target !== attractScreen) {
+        isAdminMenuUnlocked = false;
+      }
+      updateAdminVisibilityUI();
       if (target !== cameraScreen) {
         ringLightOverlay.classList.add('opacity-0');
       } else if (ringLightMode !== 'off') {
@@ -2461,9 +3558,14 @@
           timer: timerInput.value,
           qrUrl: qrUrlInput.value,
           pin: pinSettingInput.value.trim(),
-          geminiApiKey: geminiApiKeyInput.value.trim(),
+          invisibleAdmin: invisibleAdminCheckbox.checked,
+          geminiApiKey: cleanGeminiApiKey(geminiApiKeyInput.value),
+          workingGeminiModel,
+          firebaseConfig: getFirebaseConfigFromInputs(),
+          publicAppUrl: publicAppUrlInput.value.trim(),
           aiFraming: aiFramingCheckbox.checked,
           voice: voiceCheckbox.checked,
+          voiceProfile: selectedVoiceProfileId,
           sound: soundCheckbox.checked,
           mirror: mirrorCheckbox.checked,
           autosave: autosaveCheckbox.checked,
@@ -2511,11 +3613,26 @@
         if (d.timer) timerInput.value = d.timer;
         if (d.qrUrl) qrUrlInput.value = d.qrUrl;
         if (typeof d.pin === 'string') pinSettingInput.value = d.pin;
+        if (typeof d.invisibleAdmin === 'boolean') invisibleAdminCheckbox.checked = d.invisibleAdmin;
         if (typeof d.geminiApiKey === 'string') {
           geminiApiKeyInput.value = d.geminiApiKey;
         }
+        if (typeof d.workingGeminiModel === 'string' && d.workingGeminiModel) {
+          workingGeminiModel = d.workingGeminiModel;
+        }
+        if (d.firebaseConfig && typeof d.firebaseConfig === 'object') {
+          fbApiKeyInput.value = d.firebaseConfig.apiKey || '';
+          fbAuthDomainInput.value = d.firebaseConfig.authDomain || '';
+          fbProjectIdInput.value = d.firebaseConfig.projectId || '';
+          fbStorageBucketInput.value = d.firebaseConfig.storageBucket || '';
+          fbAppIdInput.value = d.firebaseConfig.appId || '';
+        }
+        if (typeof d.publicAppUrl === 'string') publicAppUrlInput.value = d.publicAppUrl;
         if (typeof d.aiFraming === 'boolean') aiFramingCheckbox.checked = d.aiFraming;
         if (typeof d.voice === 'boolean') voiceCheckbox.checked = d.voice;
+        if (typeof d.voiceProfile === 'string' && d.voiceProfile) {
+          selectedVoiceProfileId = d.voiceProfile;
+        }
         if (typeof d.sound === 'boolean') soundCheckbox.checked = d.sound;
         if (typeof d.mirror === 'boolean') mirrorCheckbox.checked = d.mirror;
         if (typeof d.autosave === 'boolean') autosaveCheckbox.checked = d.autosave;
@@ -2595,6 +3712,7 @@
 
       // Actualizar contador y pestaña de Frases VIP según el evento elegido
       updateVipPackUI();
+      updateAdminVisibilityUI();
 
       // Si estamos en resultado, volver a dibujar el canvas con el nuevo tema/tipografía/layout
       if (!resultScreen.classList.contains('hidden') && capturedPhotos[0]) {
@@ -2603,7 +3721,8 @@
         syncCurrentSessionToGallery();
       }
 
-      if (!isMirrorDisplayRole && isRemoteDualConnected) {
+      // Sincronizar SIEMPRE en vivo hacia la pantalla del Espejo al cambiar cualquier personalización
+      if (!isMirrorDisplayRole) {
         broadcastFullConfigToMirror();
       }
     }
@@ -3093,30 +4212,19 @@
       ].join(' ');
 
       try {
-        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: visionAbortController.signal,
-          body: JSON.stringify({
-            contents: [{
-              parts: [
-                { text: prompt },
-                { inline_data: { mime_type: 'image/jpeg', data: base64Image } }
-              ]
-            }],
-            generationConfig: {
-              temperature: 0.7,
-              maxOutputTokens: 70
-            }
-          })
-        });
+        const result = await callGeminiWithAutoModel(
+          apiKey,
+          [
+            { text: prompt },
+            { inline_data: { mime_type: 'image/jpeg', data: base64Image } }
+          ],
+          140,
+          visionAbortController.signal
+        );
 
         clearTimeout(timeoutId);
-        if (!response.ok) return null;
-        const data = await response.json();
-        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        const cleaned = rawText.replace(/^["'«»\s]+|["'«»\s]+$/g, '').replace(/\s+/g, ' ').trim();
+        if (!result.ok || !result.text) return null;
+        const cleaned = result.text.replace(/^["'«»\s]+|["'«»\s]+$/g, '').replace(/\s+/g, ' ').trim();
 
         const forbiddenPattern = /\b(pareja|novios?|esposos?|matrimonio|enamorados?|hermanos?|primos?|mam[aá]|pap[aá]|hijos?|abuelos?)\b/i;
         if (!cleaned || cleaned.length > 150 || forbiddenPattern.test(cleaned)) {
@@ -3688,10 +4796,13 @@
         currentCaptureIndex = 0;
         currentSessionGalleryId = null;
         currentSessionCode = generateUniqueSessionCode();
+        currentSessionToken = generatePrivateSessionToken();
         sessionMaxFacesDetected = 1;
         sessionPrintedViews = new Set();
         sessionPrintLocked = false;
         sessionUploadedUrls = {};
+        hasUnsavedEdits = false;
+        sessionAutoSavedOnce = false;
         if (sessionCodePill) sessionCodePill.textContent = `#${currentSessionCode}`;
       } else {
         currentCaptureIndex = singleRetakeSlot;
@@ -3918,13 +5029,12 @@
       isCameraActive = true;
       isCountingDown = false;
       isVideoGreetingMode = true;
+      isRemoteMirrorRecording = false;
       retakeIndex = null;
 
       cameraControlsPanel.classList.add('hidden');
       liveThumbsStrip.classList.add('hidden');
       videoGreetingControls.classList.remove('hidden');
-      dualRemotePreview.classList.add('hidden');
-      video.classList.remove('hidden');
       hideAiStyleCompliment();
 
       countdownDisplay.textContent = '';
@@ -3938,6 +5048,24 @@
       aiStatusText.textContent = 'Modo Video-Saludo (15s)';
       switchScreen(cameraScreen);
 
+      const useRemoteMirrorVideo = !isMirrorDisplayRole && (dualMirrorCameraCheckbox.checked || isRemoteDualConnected);
+      if (useRemoteMirrorVideo) {
+        stopVideoStream();
+        video.classList.add('hidden');
+        dualRemotePreview.classList.remove('hidden');
+        dualRemotePreview.style.filter = 'none';
+        aiStatusText.textContent = '🪞 Video-Saludo activo en Pantalla Espejo';
+        sendDualSync('videoGreetingOpen', {
+          deviceId: cameraSelect.value || preferredCameraId || '',
+          cameraLabel: preferredCameraLabel || '',
+          mirror: mirrorCheckbox.checked,
+          ringLight: ringLightMode
+        });
+        return;
+      }
+
+      dualRemotePreview.classList.add('hidden');
+      video.classList.remove('hidden');
       stopVideoStream();
       if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
         try {
@@ -3954,6 +5082,139 @@
         } catch (err) {
           // Respaldo sin micrófono si el usuario no otorgó permiso de audio
           await startVideoStream();
+        }
+      }
+    }
+
+    function startVideoGreetingRecording() {
+      const useRemoteMirrorVideo = !isMirrorDisplayRole && (dualMirrorCameraCheckbox.checked || isRemoteDualConnected);
+      if (useRemoteMirrorVideo) {
+        isRemoteMirrorRecording = true;
+        videoRecSeconds = 15;
+        videoRecTimer.textContent = '00:15';
+        videoRecStatus.textContent = '🪞 Grabando Video-Saludo en el Espejo... ¡Habla mirando al espejo!';
+        videoRecDot.className = 'inline-block w-3 h-3 rounded-full bg-red-500 animate-pulse';
+        videoRecordToggleBtn.textContent = '⏹️ Detener Grabación';
+        sendDualSync('videoGreetingStart', {});
+
+        clearInterval(videoRecInterval);
+        videoRecInterval = setInterval(() => {
+          videoRecSeconds--;
+          const label = `00:${String(Math.max(0, videoRecSeconds)).padStart(2, '0')}`;
+          videoRecTimer.textContent = label;
+          if (videoRecSeconds <= 0) {
+            stopVideoGreetingRecording();
+          }
+        }, 1000);
+        return;
+      }
+
+      if (!currentStream || typeof MediaRecorder === 'undefined') {
+        showToast('Conecta y permite tu cámara/micrófono para grabar Video-Saludo 🎥');
+        return;
+      }
+      try {
+        recordedChunks = [];
+        mediaRecorder = new MediaRecorder(currentStream);
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+        };
+        mediaRecorder.onstop = () => {
+          if (!recordedChunks.length || !isVideoGreetingMode) return;
+          if (pendingVideoUrl) {
+            try { URL.revokeObjectURL(pendingVideoUrl); } catch (e) {}
+          }
+          pendingVideoBlob = new Blob(recordedChunks, { type: 'video/webm' });
+          pendingVideoUrl = URL.createObjectURL(pendingVideoBlob);
+          recordedGreetingPlayer.src = pendingVideoUrl;
+          videoPreviewModal.classList.remove('hidden');
+        };
+
+        mediaRecorder.start();
+        videoRecSeconds = 15;
+        videoRecTimer.textContent = '00:15';
+        videoRecStatus.textContent = 'Grabando tu saludo... ¡Habla al espejo!';
+        videoRecDot.className = 'inline-block w-3 h-3 rounded-full bg-red-500 animate-pulse';
+        videoRecordToggleBtn.textContent = '⏹️ Detener Grabación';
+
+        clearInterval(videoRecInterval);
+        videoRecInterval = setInterval(() => {
+          videoRecSeconds--;
+          videoRecTimer.textContent = `00:${String(Math.max(0, videoRecSeconds)).padStart(2, '0')}`;
+          if (videoRecSeconds <= 0) {
+            stopVideoGreetingRecording();
+          }
+        }, 1000);
+      } catch (err) {
+        showToast('No se pudo iniciar la grabación en este navegador');
+      }
+    }
+
+    function stopVideoGreetingRecording() {
+      clearInterval(videoRecInterval);
+      videoRecInterval = null;
+      videoRecDot.className = 'inline-block w-3 h-3 rounded-full bg-neutral-500';
+      videoRecordToggleBtn.textContent = '🔴 Grabar Saludo';
+      videoRecStatus.textContent = 'Procesando Video-Saludo...';
+
+      if (isRemoteMirrorRecording && !isMirrorDisplayRole) {
+        isRemoteMirrorRecording = false;
+        sendDualSync('videoGreetingStop', {});
+        return;
+      }
+
+      if (mediaRecorder && mediaRecorder.state === 'recording') {
+        try { mediaRecorder.stop(); } catch (e) {}
+      }
+    }
+
+    function finishCaptureAndGoToResult(isBrandNewSession, initialView = 'collage') {
+      isCameraActive = false;
+      isCountingDown = false;
+      stopLiveAiTracking();
+      stopVideoStream();
+      cameraControlsPanel.classList.remove('opacity-0', 'pointer-events-none');
+      aiStatusPill.classList.remove('opacity-0', 'pointer-events-none');
+
+      if (isBrandNewSession) {
+        createFreshViewStates();
+      }
+
+      selectedStickerId = null;
+      exitStickerFocusMode();
+      activeViewKey = initialView;
+      if (sessionCodePill) sessionCodePill.textContent = `#${currentSessionCode}`;
+      updateViewTabsUI();
+      updatePrintButtonUI();
+      renderResultFilterBarState();
+      renderActiveView();
+      switchScreen(resultScreen);
+      startIdleCountdown();
+
+      syncCurrentSessionToGallery();
+      const finishMsg = finishMessageDeck.next();
+      speakText(finishMsg);
+      showToast(finishMsg, 3400);
+
+      if (isBrandNewSession) {
+        playCelebrationChime();
+        launchCelebrationConfetti();
+        sendDualSync('celebrate', { message: finishMsg });
+
+        // 1) Guardado automático local directo en la carpeta seleccionada (sin usar Descargas)
+        if (localDirectoryHandle) {
+          saveCurrentSessionToLocalFolder(false);
+        } else if (autosaveCheckbox.checked) {
+          downloadCanvasAsPng(finalCanvas, `MirrorBooth_${currentSessionCode}_Collage`);
+        }
+
+        // 2) Subida automática comprimida a Firebase en segundo plano (sin bloquear al invitado)
+        if (isFirebaseConnected && firebaseDb) {
+          uploadSessionToFirebase(false).then((res) => {
+            if (res) {
+              showToast(`🔥 4 fotos subidas a Firebase (${res.totalKB} KB HD) + copia local lista`, 3200);
+            }
+          }).catch(() => {});
         }
       }
     }
@@ -4021,6 +5282,10 @@
 
       if (isBrandNewSession) {
         createFreshViewStates();
+        sessionAutoSavedOnce = false;
+        hasUnsavedEdits = false;
+      } else {
+        hasUnsavedEdits = true;
       }
 
       selectedStickerId = null;
@@ -4043,13 +5308,10 @@
         playCelebrationChime();
         launchCelebrationConfetti();
         sendDualSync('celebrate', { message: finishMsg });
-        if (localDirectoryHandle) {
-          saveCurrentSessionToLocalFolder();
-        }
-      }
-
-      if (isBrandNewSession && autosaveCheckbox.checked && !localDirectoryHandle) {
-        downloadCanvasAsPng(finalCanvas, `MirrorBooth_${currentSessionCode}_Collage`);
+        // Enviar vista rápida automática (Foto 1, 2, 3 y Collage) hacia el Espejo Grande
+        sendQuickShowcaseToMirror();
+        // Guardado automático garantizado en PC (carpeta local) + Firebase Nube
+        autoSaveSessionEverywhere('capture');
       }
     }
 
@@ -4380,6 +5642,7 @@
       const state = viewStates[activeViewKey];
       if (!state) return;
       state.filterId = filterId;
+      hasUnsavedEdits = true;
       // Si es una foto individual, guardar también en capturedPhotos para que el collage lo herede si está en modo automático
       if (activeViewKey.startsWith('photo')) {
         const idx = parseInt(activeViewKey.replace('photo', ''), 10);
@@ -4398,63 +5661,6 @@
           : 'view-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs sm:text-sm font-bold px-3 py-1.5 rounded-xl transition shrink-0';
       });
       retakeSingleBtn.classList.toggle('hidden', activeViewKey === 'collage');
-    }
-
-    // =========================================================================
-    // 10. ESTUDIO DE STICKERS (MODO ENFOQUE SIN ESTORBAR) Y FIRMA TÁCTIL
-    // =========================================================================
-    function enterStickerFocusMode(stickerObj) {
-      selectedStickerId = stickerObj.id;
-      stickerScaleSlider.value = stickerObj.scale;
-      stickerRotateSlider.value = stickerObj.rotation;
-      updateStickerMetricsLabel(stickerObj);
-
-      // Ocultar todos los demás stickers y botones inferiores para dar máximo espacio a la foto
-      bottomCreativeArea.classList.add('hidden');
-      stickerTransformBar.classList.remove('hidden');
-      finalCanvas.style.maxHeight = '62vh';
-      finalCanvas.classList.add('sticker-cursor');
-      renderActiveView();
-    }
-
-    function exitStickerFocusMode() {
-      selectedStickerId = null;
-      exitStickerFocusMode();
-      activeViewKey = initialView;
-      if (sessionCodePill) sessionCodePill.textContent = `#${currentSessionCode}`;
-      updateViewTabsUI();
-      updatePrintButtonUI();
-      renderResultFilterBarState();
-      renderActiveView();
-      switchScreen(resultScreen);
-      startIdleCountdown();
-
-      syncCurrentSessionToGallery();
-      const finishMsg = finishMessageDeck.next();
-      speakText(finishMsg);
-      showToast(finishMsg, 3400);
-
-      if (isBrandNewSession) {
-        playCelebrationChime();
-        launchCelebrationConfetti();
-        sendDualSync('celebrate', { message: finishMsg });
-        if (localDirectoryHandle) {
-          saveCurrentSessionToLocalFolder();
-        }
-      }
-
-      if (isBrandNewSession && autosaveCheckbox.checked && !localDirectoryHandle) {
-        downloadCanvasAsPng(finalCanvas, `MirrorBooth_${currentSessionCode}_Collage`);
-      }
-    }
-    function updateViewTabsUI() {
-      document.querySelectorAll('.view-tab-btn').forEach(btn => {
-        const active = btn.dataset.view === activeViewKey;
-        btn.className = active
-          ? 'view-tab-btn bg-amber-400 text-black text-xs sm:text-sm font-black px-3 py-1.5 rounded-xl transition shrink-0'
-          : 'view-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs sm:text-sm font-bold px-3 py-1.5 rounded-xl transition shrink-0';
-      });
-      retakeSingleBtn.classList.toggle('hidden', activeViewKey === 'collage');
       updatePrintButtonUI();
     }
 
@@ -4467,10 +5673,12 @@
       stickerRotateSlider.value = stickerObj.rotation;
       updateStickerMetricsLabel(stickerObj);
 
-      // Ocultar todos los demás stickers y botones inferiores para dar máximo espacio a la foto
-      bottomCreativeArea.classList.add('hidden');
+      // Ocultar paneles laterales temporalmente para darle máximo espacio a la foto
+      if (leftEditPanel) leftEditPanel.classList.add('hidden');
+      if (rightActionPanel) rightActionPanel.classList.add('hidden');
+      if (resultStudioGrid) resultStudioGrid.classList.add('lg:grid-cols-1');
       stickerTransformBar.classList.remove('hidden');
-      finalCanvas.style.maxHeight = '62vh';
+      finalCanvas.style.maxHeight = '66vh';
       finalCanvas.classList.add('sticker-cursor');
       renderActiveView();
     }
@@ -4478,7 +5686,9 @@
     function exitStickerFocusMode() {
       selectedStickerId = null;
       stickerTransformBar.classList.add('hidden');
-      bottomCreativeArea.classList.remove('hidden');
+      if (leftEditPanel) leftEditPanel.classList.remove('hidden');
+      if (rightActionPanel) rightActionPanel.classList.remove('hidden');
+      if (resultStudioGrid) resultStudioGrid.classList.remove('lg:grid-cols-1');
       finalCanvas.style.maxHeight = '';
       finalCanvas.classList.remove('sticker-cursor');
       if (capturedPhotos[0]) {
@@ -4501,7 +5711,7 @@
       resetIdleTimer();
       const state = viewStates[activeViewKey];
       if (!state) return;
-
+      hasUnsavedEdits = true;
       const { W, H } = getCanvasDimensionsForView(activeViewKey);
       const id = 'st_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
       const newSticker = typeof item === 'string'
@@ -4703,6 +5913,7 @@
 
     function handleCanvasPointerUp() {
       if (isDrawingStroke || isDraggingSticker) {
+        hasUnsavedEdits = true;
         syncCurrentSessionToGallery();
       }
       isDrawingStroke = false;
@@ -4723,6 +5934,7 @@
       const sel = getSelectedSticker();
       if (!sel) return;
       e.preventDefault();
+      hasUnsavedEdits = true;
       const delta = e.deltaY < 0 ? 0.1 : -0.1;
       sel.scale = Math.max(0.35, Math.min(3.2, +(sel.scale + delta).toFixed(2)));
       stickerScaleSlider.value = sel.scale;
@@ -4741,9 +5953,17 @@
 
     function downloadCanvasAsPng(canvasEl, prefix) {
       const link = document.createElement('a');
-      link.download = `${prefix}_${Date.now()}.png`;
-      link.href = canvasEl.toDataURL('image/png');
+      link.download = `${prefix}_${Date.now()}.jpg`;
+      link.href = canvasEl.toDataURL('image/jpeg', 0.93);
       link.click();
+    }
+
+    function openPhotoLightbox(url, title, filename) {
+      if (!photoLightboxModal) return;
+      lightboxDownloadData = { url, filename: filename || 'MirrorBooth.jpg' };
+      lightboxTitle.textContent = title || 'Vista Ampliada';
+      lightboxImg.src = url;
+      photoLightboxModal.classList.remove('hidden');
     }
 
     function syncCurrentSessionToGallery() {
@@ -4762,10 +5982,7 @@
           collageUrl,
           photoUrls
         });
-        // Proteger la RAM del navegador en eventos muy largos (máx. 30 turnos en memoria; el resto queda en carpeta local/nube)
-        if (sessionGallery.length > 30) {
-          sessionGallery.pop();
-        }
+        if (sessionGallery.length > 24) sessionGallery.pop();
       } else {
         const entry = sessionGallery.find(s => s.id === currentSessionGalleryId);
         if (entry) {
@@ -4774,23 +5991,17 @@
         }
       }
 
-      galleryCountBadge.textContent = sessionGallery.length + videoGreetings.length;
-      galleryCountBadge.classList.toggle('hidden', (sessionGallery.length + videoGreetings.length) === 0);
+      const totalCount = sessionGallery.length + videoGreetings.length;
+      galleryCountBadge.textContent = totalCount;
+      galleryCountBadge.classList.toggle('hidden', totalCount === 0);
     }
 
-    function openPhotoLightbox(url, title, filename) {
-      lightboxImg.src = url;
-      lightboxTitle.textContent = title;
-      lightboxDownloadData = { url, filename };
-      photoLightboxModal.classList.remove('hidden');
-    }
-
-    function renderGalleryModalContent() {
+    async function renderGalleryModalContent() {
       const remainingPaper = parseInt(paperCountInput.value, 10) || 0;
-      galleryStatsSummary.textContent = `Turnos: ${sessionGallery.length} • Videos: ${videoGreetings.length} • Dedicatorias: ${guestbookEntries.length} • Papel restante: ${remainingPaper}`;
+      galleryStatsSummary.textContent = `Turnos locales: ${sessionGallery.length} • Nube Firebase: ${firebaseCloudSessions.length} • Videos: ${videoGreetings.length} • Dedicatorias: ${guestbookEntries.length} • Papel: ${remainingPaper}`;
       if (galleryStorageBadge) {
         galleryStorageBadge.textContent = localDirectoryHandle
-          ? `📁 Guardando copia automática en: ${localDirectoryHandle.name}`
+          ? `📁 Guardando copia directa en: «${localDirectoryHandle.name}»`
           : 'Toca cualquier foto para verla en grande o descargarla';
       }
 
@@ -4800,6 +6011,88 @@
           ? 'gal-tab-btn bg-amber-400 text-black text-xs font-black px-3 py-1.5 rounded-xl transition'
           : 'gal-tab-btn bg-neutral-800 text-neutral-200 hover:bg-neutral-700 text-xs font-bold px-3 py-1.5 rounded-xl transition';
       });
+
+      if (activeGalleryTab === 'firebase') {
+        galleryGrid.innerHTML = '<div class="col-span-full text-center text-amber-300 font-bold py-10">⏳ Cargando todas las fotos desde Firebase...</div>';
+        const res = await loadFirebaseCloudGallery();
+        if (!res.ok) {
+          galleryGrid.innerHTML = `<div class="col-span-full text-center text-neutral-400 py-10 px-4">${res.reason}</div>`;
+          return;
+        }
+        galleryStatsSummary.textContent = `Turnos locales: ${sessionGallery.length} • Nube Firebase: ${res.items.length} • Videos: ${videoGreetings.length} • Dedicatorias: ${guestbookEntries.length} • Papel: ${remainingPaper}`;
+        if (!res.items.length) {
+          galleryGrid.innerHTML = '<div class="col-span-full text-center text-neutral-500 py-12">Aún no hay sesiones subidas a Firebase en este proyecto.</div>';
+          return;
+        }
+        galleryGrid.innerHTML = '';
+        res.items.forEach((sess) => {
+          const photos = sess.photos || {};
+          const collageUrl = photos.collage || '';
+          const singles = [photos.photo0, photos.photo1, photos.photo2].filter(Boolean);
+          const card = document.createElement('div');
+          card.className = 'bg-black/65 border border-orange-500/35 rounded-2xl p-3 flex flex-col gap-2';
+          card.innerHTML = `
+            <div class="flex items-center justify-between text-xs text-neutral-400">
+              <span class="font-bold text-orange-300 font-mono">🔥 #${sess.code || sess.id.slice(0, 6)}</span>
+              <span class="text-[10px]">${sess.sizeKB ? sess.sizeKB + ' KB' : ''} • ${sess.createdAtText || ''}</span>
+            </div>
+            <img src="${collageUrl}" alt="Collage Firebase" class="fb-preview-collage w-full h-56 object-contain rounded-xl bg-neutral-950 border border-neutral-800 cursor-pointer hover:border-orange-400 transition">
+            <div class="grid grid-cols-3 gap-1">
+              ${singles.map((u, i) => `<img src="${u}" data-pidx="${i}" alt="Foto ${i + 1}" class="fb-preview-single w-full h-16 object-cover rounded-lg border border-neutral-800 cursor-pointer hover:border-orange-400 transition">`).join('')}
+            </div>
+            <div class="grid grid-cols-3 gap-1.5 mt-1">
+              <button type="button" class="fb-open-qr bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold py-2 rounded-xl transition">📱 QR</button>
+              <button type="button" class="fb-dl-pack bg-amber-400 hover:bg-amber-300 text-black text-[11px] font-extrabold py-2 rounded-xl transition">📦 Pack 4</button>
+              <button type="button" class="fb-delete-sess bg-neutral-800 hover:bg-red-600 text-red-300 hover:text-white text-[11px] font-bold py-2 rounded-xl transition">🗑️</button>
+            </div>
+          `;
+          card.querySelector('.fb-preview-collage').addEventListener('click', () => {
+            openPhotoLightbox(collageUrl, `🔥 #${sess.code} • Collage`, `Firebase_${sess.code}_Collage.webp`);
+          });
+          card.querySelectorAll('.fb-preview-single').forEach(imgEl => {
+            imgEl.addEventListener('click', () => {
+              const pIdx = parseInt(imgEl.dataset.pidx, 10) || 0;
+              openPhotoLightbox(singles[pIdx], `🔥 #${sess.code} • Foto ${pIdx + 1}`, `Firebase_${sess.code}_Foto_${pIdx + 1}.webp`);
+            });
+          });
+          card.querySelector('.fb-open-qr').addEventListener('click', () => {
+            const guestUrl = buildPrivateGuestQrUrl(sess.id, sess.token);
+            const qrContainer = document.getElementById('qrcode-container');
+            qrContainer.innerHTML = '';
+            qrSessionBadge.textContent = `🔥 QR Privado #${sess.code}`;
+            qrSubtitleText.textContent = 'Este QR da acceso únicamente a las 4 fotos de este invitado.';
+            qrHelperNote.textContent = 'Sesión almacenada en Firebase con token privado.';
+            if (typeof QRCode !== 'undefined') {
+              new QRCode(qrContainer, { text: guestUrl, width: 210, height: 210, colorDark: '#000000', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.L });
+            }
+            qrModal.classList.remove('hidden');
+          });
+          card.querySelector('.fb-dl-pack').addEventListener('click', async () => {
+            const all = [
+              { name: `Firebase_${sess.code}_04_Collage.webp`, url: collageUrl },
+              ...singles.map((u, pi) => ({ name: `Firebase_${sess.code}_0${pi + 1}_Foto.webp`, url: u }))
+            ];
+            let folderSaves = 0;
+            for (const f of all) {
+              const resSave = await saveDataUrlOrCanvasSmart(f.url, f.name, `Sesion_${sess.code}`, true);
+              if (resSave.savedToFolder) folderSaves++;
+              else await sleep(220);
+            }
+            showToast(folderSaves > 0 ? `📁 ${folderSaves} fotos guardadas en tu carpeta local` : 'Descargando las 4 fotos desde Firebase 📦');
+          });
+          card.querySelector('.fb-delete-sess').addEventListener('click', async () => {
+            try {
+              await firebaseDb.collection('mirror_booth_sessions').doc(sess.id).delete();
+              card.remove();
+              showToast(`Sesión #${sess.code} eliminada de Firebase 🗑️`);
+            } catch (e) {
+              showToast('No se pudo eliminar de Firebase');
+            }
+          });
+          galleryGrid.appendChild(card);
+        });
+        return;
+      }
 
       if (activeGalleryTab === 'videos') {
         if (!videoGreetings.length) {
@@ -4882,26 +6175,22 @@
             openPhotoLightbox(item.photoUrls[pIdx], `${sessionLabel} • Foto ${pIdx + 1}`, `MirrorBooth_${item.code || idx + 1}_Foto_${pIdx + 1}.jpg`);
           });
         });
-        card.querySelector('.dl-gal-collage').addEventListener('click', () => {
-          const a = document.createElement('a');
-          a.download = `MirrorBooth_${item.code || idx + 1}_Collage.jpg`;
-          a.href = item.collageUrl;
-          a.click();
+        card.querySelector('.dl-gal-collage').addEventListener('click', async () => {
+          const r = await saveDataUrlOrCanvasSmart(item.collageUrl, `MirrorBooth_${item.code || idx + 1}_Collage.jpg`, `Sesion_${item.code || idx + 1}`, true);
+          showToast(r.savedToFolder ? `📁 Guardado en «${r.folderName}»` : 'Foto guardada 💾');
         });
-        card.querySelector('.dl-gal-pack').addEventListener('click', () => {
+        card.querySelector('.dl-gal-pack').addEventListener('click', async () => {
           const all = [
             { name: `MirrorBooth_${item.code || idx + 1}_04_Collage.jpg`, url: item.collageUrl },
             ...item.photoUrls.map((u, pi) => ({ name: `MirrorBooth_${item.code || idx + 1}_0${pi + 1}_Foto.jpg`, url: u }))
           ];
-          all.forEach((f, delayIdx) => {
-            setTimeout(() => {
-              const a = document.createElement('a');
-              a.download = f.name;
-              a.href = f.url;
-              a.click();
-            }, delayIdx * 260);
-          });
-          showToast('Descargando las 4 fotos del turno 📦');
+          let inFolder = 0;
+          for (const f of all) {
+            const r = await saveDataUrlOrCanvasSmart(f.url, f.name, `Sesion_${item.code || idx + 1}`, true);
+            if (r.savedToFolder) inFolder++;
+            else await sleep(250);
+          }
+          showToast(inFolder > 0 ? `📁 ${inFolder} fotos guardadas en tu carpeta local` : 'Descargando las 4 fotos del turno 📦');
         });
         galleryGrid.appendChild(card);
       });
@@ -5083,9 +6372,7 @@
         idleSecondsLeft--;
         idleTimerText.textContent = `${idleSecondsLeft}s`;
         if (idleSecondsLeft <= 0) {
-          stopIdleCountdown();
-          exitStickerFocusMode();
-          switchScreen(attractScreen);
+          finishTurnAndReturnHome();
         }
       }, 1000);
     }
@@ -5182,7 +6469,7 @@
     // Botones de Video-Saludo
     videoRecordToggleBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (mediaRecorder && mediaRecorder.state === 'recording') {
+      if (isRemoteMirrorRecording || (mediaRecorder && mediaRecorder.state === 'recording')) {
         stopVideoGreetingRecording();
       } else {
         startVideoGreetingRecording();
@@ -5194,7 +6481,9 @@
       stopVideoGreetingRecording();
       isCameraActive = false;
       isVideoGreetingMode = false;
+      isRemoteMirrorRecording = false;
       stopVideoStream();
+      sendDualSync('videoGreetingClose', {});
       switchScreen(attractScreen);
     });
 
@@ -5206,23 +6495,35 @@
       videoRecStatus.textContent = 'Listo para grabar otro Video-Saludo (máx. 15s)';
     });
 
-    document.getElementById('download-video-btn').addEventListener('click', () => {
-      if (!pendingVideoUrl) return;
+    document.getElementById('download-video-btn').addEventListener('click', async () => {
+      if (!pendingVideoBlob || !pendingVideoUrl) return;
+      const fname = `VideoSaludo_${Date.now()}.webm`;
+      if (localDirectoryHandle && await ensureLocalFolderPermission(true)) {
+        const ok = await writeBlobToLocalFolder(pendingVideoBlob, fname, 'VideoSaludos');
+        if (ok) {
+          showToast(`📁 Video-Saludo guardado en «${localDirectoryHandle.name}/VideoSaludos»`);
+          return;
+        }
+      }
       const a = document.createElement('a');
-      a.download = `VideoSaludo_${Date.now()}.webm`;
+      a.download = fname;
       a.href = pendingVideoUrl;
       a.click();
       showToast('Video-Saludo descargado 🎥');
     });
 
-    document.getElementById('save-video-done-btn').addEventListener('click', () => {
+    document.getElementById('save-video-done-btn').addEventListener('click', async () => {
       if (pendingVideoBlob && pendingVideoUrl) {
+        const blobToSave = pendingVideoBlob;
         videoGreetings.unshift({
           id: 'vid_' + Date.now(),
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          blob: pendingVideoBlob,
+          blob: blobToSave,
           url: pendingVideoUrl
         });
+        if (localDirectoryHandle && await ensureLocalFolderPermission(false)) {
+          await writeBlobToLocalFolder(blobToSave, `VideoSaludo_${Date.now()}.webm`, 'VideoSaludos');
+        }
         pendingVideoBlob = null;
         pendingVideoUrl = null;
         galleryCountBadge.textContent = sessionGallery.length + videoGreetings.length;
@@ -5232,7 +6533,9 @@
       recordedGreetingPlayer.pause();
       isCameraActive = false;
       isVideoGreetingMode = false;
+      isRemoteMirrorRecording = false;
       stopVideoStream();
+      sendDualSync('videoGreetingClose', {});
       launchCelebrationConfetti();
       playCelebrationChime();
       showToast('¡Video-Saludo guardado en la Galería del Evento! 🎥✨');
@@ -5269,9 +6572,11 @@
       isCameraActive = false;
       isCountingDown = false;
       isVideoGreetingMode = false;
+      isRemoteMirrorRecording = false;
       abortPendingVisionRequest();
       stopLiveAiTracking();
       stopVideoStream();
+      sendDualSync('videoGreetingClose', {});
       if (retakeIndex !== null) {
         retakeIndex = null;
         switchScreen(resultScreen);
@@ -5448,6 +6753,7 @@
       const state = viewStates[activeViewKey];
       if (state) {
         state.dedication = { author, message };
+        hasUnsavedEdits = true;
         renderActiveView();
         syncCurrentSessionToGallery();
       }
@@ -5476,25 +6782,68 @@
       openCameraReadyMode(null);
     });
 
-    document.getElementById('download-current-btn').addEventListener('click', () => {
+    document.getElementById('download-current-btn').addEventListener('click', async () => {
       resetIdleTimer();
       const clean = renderCleanExportCanvas(activeViewKey);
-      const label = activeViewKey === 'collage' ? 'MirrorBooth_Collage' : `MirrorBooth_Foto_${parseInt(activeViewKey.replace('photo', ''), 10) + 1}`;
-      downloadCanvasAsPng(clean, label);
-      showToast('Foto guardada correctamente 💾');
+      const label = activeViewKey === 'collage'
+        ? `MirrorBooth_${currentSessionCode}_04_Collage.jpg`
+        : `MirrorBooth_${currentSessionCode}_0${parseInt(activeViewKey.replace('photo', ''), 10) + 1}_Foto.jpg`;
+      const res = await saveDataUrlOrCanvasSmart(clean, label, `Sesion_${currentSessionCode}`, true);
+      showToast(res.savedToFolder ? `📁 Guardada en carpeta «${res.folderName}/Sesion_${currentSessionCode}»` : 'Foto guardada en Descargas 💾');
     });
 
-    document.getElementById('download-pack-btn').addEventListener('click', () => {
+    document.getElementById('download-pack-btn').addEventListener('click', async () => {
       resetIdleTimer();
       const keys = ['collage', 'photo0', 'photo1', 'photo2'];
-      keys.forEach((k, idx) => {
-        setTimeout(() => {
-          const clean = renderCleanExportCanvas(k);
-          const name = k === 'collage' ? 'MirrorBooth_04_Collage' : `MirrorBooth_0${idx}_Individual`;
-          downloadCanvasAsPng(clean, name);
-        }, idx * 280);
+      let savedInFolder = 0;
+      for (let idx = 0; idx < keys.length; idx++) {
+        const k = keys[idx];
+        const clean = renderCleanExportCanvas(k);
+        const name = k === 'collage'
+          ? `MirrorBooth_${currentSessionCode}_04_Collage.jpg`
+          : `MirrorBooth_${currentSessionCode}_0${idx}_Individual.jpg`;
+        const res = await saveDataUrlOrCanvasSmart(clean, name, `Sesion_${currentSessionCode}`, true);
+        if (res.savedToFolder) savedInFolder++;
+        else await sleep(260);
+      }
+      showToast(
+        savedInFolder > 0
+          ? `📁 Pack de ${savedInFolder} fotos guardado en «${localDirectoryHandle.name}/Sesion_${currentSessionCode}»`
+          : 'Descargando Pack de 4 fotos (3 individuales + collage) 📦'
+      );
+    });
+
+    document.getElementById('restart-btn').addEventListener('click', () => {
+      finishTurnAndReturnHome();
+    });
+
+    document.getElementById('close-qr-btn').addEventListener('click', () => {
+      qrModal.classList.add('hidden');
+      resetIdleTimer();
+    });
+    qrModal.addEventListener('click', (e) => {
+      if (e.target === qrModal) {
+        qrModal.classList.add('hidden');
+        resetIdleTimer();
+      }
+    });
+
+    // Boomerang
+    document.getElementById('boomerang-btn').addEventListener('click', () => {
+      boomerangModal.classList.remove('hidden');
+      startBoomerangLoop();
+    });
+
+    document.querySelectorAll('.boom-speed-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        boomerangSpeed = parseInt(btn.dataset.speed, 10) || 300;
+        document.querySelectorAll('.boom-speed-btn').forEach(b => {
+          b.className = b === btn
+            ? 'boom-speed-btn bg-fuchsia-500 text-white px-3 py-1 rounded-lg text-xs font-bold'
+            : 'boom-speed-btn bg-neutral-800 px-3 py-1 rounded-lg text-xs font-bold';
+        });
+        startBoomerangLoop();
       });
-      showToast('Descargando Pack de 4 fotos (3 individuales + collage) 📦');
     });
 
     document.getElementById('print-btn').addEventListener('click', () => {
@@ -5565,11 +6914,29 @@
 
       let targetUrl = '';
 
-      if (sessionUploadedUrls[editSig]) {
+      // Prioridad 1: Firebase Nube (QR privado exclusivo con acceso SOLO a las 4 fotos de esta persona)
+      if (isFirebaseConnected && firebaseDb) {
+        qrSubtitleText.textContent = `Comprimiendo y subiendo tus 4 fotos privadas (#${currentSessionCode})...`;
+        qrContainer.innerHTML = '<div class="text-black text-xs font-extrabold p-6">⏳ Generando QR privado...</div>';
+        try {
+          const fbRes = await uploadSessionToFirebase(false);
+          if (fbRes && fbRes.guestUrl) {
+            targetUrl = fbRes.guestUrl;
+            qrSessionBadge.textContent = `🔥 QR Privado #${currentSessionCode}`;
+            qrSubtitleText.textContent = '¡Listo! Escanea con tu celular para ver y descargar SOLO tus 4 fotos.';
+            qrHelperNote.textContent = `Enlace privado exclusivo (${fbRes.totalKB} KB HD en Firebase). Ningún otro invitado puede ver tus fotos.`;
+          }
+        } catch (fbErr) {
+          showToast(`Aviso Firebase: ${fbErr?.message || 'revisa reglas de Firestore'}`, 4000);
+        }
+      }
+
+      // Prioridad 2: Cloudinary / ImgBB si Firebase no está conectado
+      if (!targetUrl && sessionUploadedUrls[editSig]) {
         targetUrl = sessionUploadedUrls[editSig];
         qrSubtitleText.textContent = '¡Listo! Escanea para descargar esta foto exacta de tu sesión.';
         qrHelperNote.textContent = `Código único #${currentSessionCode} en alta calidad.`;
-      } else if (hasCloudinary || hasImgbb) {
+      } else if (!targetUrl && (hasCloudinary || hasImgbb)) {
         qrSubtitleText.textContent = `Subiendo foto única de la sesión #${currentSessionCode}...`;
         qrContainer.innerHTML = '<div class="text-black text-xs font-extrabold p-6">⏳ Generando QR único...</div>';
         try {
@@ -5588,12 +6955,13 @@
         } catch (err) {}
       }
 
+      // Prioridad 3: Respaldo con enlace de galería configurado
       if (!targetUrl) {
         const baseGallery = (qrUrlInput.value.trim() || 'https://drive.google.com').replace(/\/+$/, '');
         const sep = baseGallery.includes('?') ? '&' : '?';
         targetUrl = `${baseGallery}${sep}sesion=${encodeURIComponent(currentSessionCode)}&vista=${encodeURIComponent(activeViewKey)}`;
         qrSubtitleText.textContent = 'Escanea para abrir tu recuerdo con el código único de esta sesión.';
-        qrHelperNote.textContent = 'Para descarga directa de la foto exacta al instante, configura ImgBB o Cloudinary (gratis) en Personalizar.';
+        qrHelperNote.textContent = 'Conecta Firebase en ⚙️ Ajustes para que cada invitado reciba un QR privado con sus 4 fotos.';
       }
 
       qrContainer.innerHTML = '';
@@ -5604,7 +6972,8 @@
             width: 210,
             height: 210,
             colorDark: '#000000',
-            colorLight: '#ffffff'
+            colorLight: '#ffffff',
+            correctLevel: QRCode.CorrectLevel.L
           });
         } else {
           qrContainer.innerHTML = `<p class="text-black text-xs p-3 font-bold break-all">${targetUrl}</p>`;
@@ -5612,41 +6981,6 @@
       } catch (e) {
         qrContainer.innerHTML = `<p class="text-black text-xs p-3 font-bold break-all">${targetUrl}</p>`;
       }
-    });
-
-    document.getElementById('close-qr-btn').addEventListener('click', () => {
-      qrModal.classList.add('hidden');
-      resetIdleTimer();
-    });
-    qrModal.addEventListener('click', (e) => {
-      if (e.target === qrModal) {
-        qrModal.classList.add('hidden');
-        resetIdleTimer();
-      }
-    });
-
-    document.getElementById('restart-btn').addEventListener('click', () => {
-      stopIdleCountdown();
-      exitStickerFocusMode();
-      switchScreen(attractScreen);
-    });
-
-    // Boomerang
-    document.getElementById('boomerang-btn').addEventListener('click', () => {
-      boomerangModal.classList.remove('hidden');
-      startBoomerangLoop();
-    });
-
-    document.querySelectorAll('.boom-speed-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        boomerangSpeed = parseInt(btn.dataset.speed, 10) || 300;
-        document.querySelectorAll('.boom-speed-btn').forEach(b => {
-          b.className = b === btn
-            ? 'boom-speed-btn bg-fuchsia-500 text-white px-3 py-1 rounded-lg text-xs font-bold'
-            : 'boom-speed-btn bg-neutral-800 px-3 py-1 rounded-lg text-xs font-bold';
-        });
-        startBoomerangLoop();
-      });
     });
 
     document.getElementById('close-boomerang-btn').addEventListener('click', () => {
@@ -5700,16 +7034,13 @@
     photoLightboxModal.addEventListener('click', (e) => {
       if (e.target === photoLightboxModal) photoLightboxModal.classList.add('hidden');
     });
-    document.getElementById('lightbox-download-btn').addEventListener('click', () => {
+    document.getElementById('lightbox-download-btn').addEventListener('click', async () => {
       if (!lightboxDownloadData.url) return;
-      const a = document.createElement('a');
-      a.download = lightboxDownloadData.filename;
-      a.href = lightboxDownloadData.url;
-      a.click();
-      showToast('Foto descargada 💾');
+      const r = await saveDataUrlOrCanvasSmart(lightboxDownloadData.url, lightboxDownloadData.filename, '', true);
+      showToast(r.savedToFolder ? `📁 Guardada en carpeta «${r.folderName}»` : 'Foto descargada 💾');
     });
 
-    // Selección de Carpeta Local en PC (Chrome / Edge)
+    // Selección y desvinculación de Carpeta Local en PC (Chrome / Edge con persistencia)
     document.getElementById('pick-local-folder-btn').addEventListener('click', async () => {
       if (typeof window.showDirectoryPicker !== 'function') {
         showToast('Tu navegador no permite elegir carpeta local. Usa Chrome o Edge en PC, o descarga el .ZIP en Galería.', 4500);
@@ -5717,9 +7048,9 @@
       }
       try {
         localDirectoryHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
-        localFolderStatus.textContent = `✅ Carpeta vinculada: ${localDirectoryHandle.name} (se guardarán 4 fotos por turno)`;
-        localFolderStatus.className = 'text-[11px] text-emerald-400 font-semibold';
-        showToast(`📁 Carpeta «${localDirectoryHandle.name}» vinculada correctamente`);
+        await persistLocalFolderHandle(localDirectoryHandle);
+        updateLocalFolderUI(true);
+        showToast(`📁 Carpeta «${localDirectoryHandle.name}» vinculada (ya no usará Descargas)`);
       } catch (err) {
         if (err && err.name !== 'AbortError') {
           showToast('No se pudo vincular la carpeta local');
@@ -5727,25 +7058,69 @@
       }
     });
 
-    // Acceso a Configuración (con PIN opcional)
+    if (unlinkLocalFolderBtn) {
+      unlinkLocalFolderBtn.addEventListener('click', async () => {
+        localDirectoryHandle = null;
+        await persistLocalFolderHandle(null);
+        updateLocalFolderUI(false);
+        showToast('Carpeta local desvinculada');
+      });
+    }
+
+    // Selector y prueba de las 10+ Voces Naturales
+    voiceProfileSelect.addEventListener('change', () => {
+      selectedVoiceProfileId = voiceProfileSelect.value || 'auto_natural';
+      saveSettingsToStorage();
+    });
+
+    testVoiceBtn.addEventListener('click', () => {
+      selectedVoiceProfileId = voiceProfileSelect.value || 'auto_natural';
+      speakText('¡Hola! Bienvenidos al espejo mágico. Pongan su mejor sonrisa para la foto.', true);
+    });
+
+    // Menú de Administración Oculto con Contraseña
+    adminRevealBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (invisibleAdminCheckbox.checked) {
+        adminSecretTapCount++;
+        clearTimeout(adminSecretTapTimer);
+        adminSecretTapTimer = setTimeout(() => { adminSecretTapCount = 0; }, 1200);
+        if (adminSecretTapCount >= 3) {
+          adminSecretTapCount = 0;
+          requestAdminAccess(false);
+        }
+      } else {
+        requestAdminAccess(false);
+      }
+    });
+
+    document.getElementById('hide-admin-menu-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      lockAdminMenu();
+      showToast('🔒 Menú de administración oculto');
+    });
+
     document.getElementById('open-settings-btn').addEventListener('click', (e) => {
       e.stopPropagation();
-      const configuredPin = pinSettingInput.value.trim();
-      if (configuredPin.length === 4) {
-        pinVerifyInput.value = '';
-        pinModal.classList.remove('hidden');
-        setTimeout(() => pinVerifyInput.focus(), 60);
-      } else {
+      if (isAdminMenuUnlocked || !pinSettingInput.value.trim()) {
         settingsModal.classList.remove('hidden');
+      } else {
+        requestAdminAccess(true);
       }
     });
 
     function verifyPinAndOpenSettings() {
       if (pinVerifyInput.value.trim() === pinSettingInput.value.trim()) {
         pinModal.classList.add('hidden');
-        settingsModal.classList.remove('hidden');
+        isAdminMenuUnlocked = true;
+        updateAdminVisibilityUI();
+        if (pinModal.dataset.openSettingsAfter === '1') {
+          settingsModal.classList.remove('hidden');
+        } else {
+          showToast('🔓 Menú de administración visible');
+        }
       } else {
-        showToast('❌ PIN incorrecto');
+        showToast('❌ Contraseña incorrecta');
         pinVerifyInput.value = '';
         pinVerifyInput.focus();
       }
@@ -5757,6 +7132,89 @@
     });
     document.getElementById('cancel-pin-btn').addEventListener('click', () => {
       pinModal.classList.add('hidden');
+    });
+
+    // Atajo de teclado Ctrl+Shift+A para mostrar menú de administrador oculto
+    window.addEventListener('keydown', (e) => {
+      if (e.ctrlKey && e.shiftKey && (e.key === 'A' || e.key === 'a') && !isMirrorDisplayRole) {
+        e.preventDefault();
+        requestAdminAccess(false);
+      }
+    });
+
+    // Auto-Detección IA y Conexión de Firebase
+    document.getElementById('ai-detect-firebase-btn').addEventListener('click', async () => {
+      const btn = document.getElementById('ai-detect-firebase-btn');
+      const raw = (firebaseRawInput.value || '').trim();
+      btn.disabled = true;
+      btn.textContent = '🤖 Analizando y conectando...';
+
+      try {
+        let detected = null;
+        if (raw) {
+          detected = parseFirebaseConfigFromText(raw);
+          if (!detected && cleanGeminiApiKey(geminiApiKeyInput.value)) {
+            detected = await extractFirebaseConfigWithGeminiAI(raw);
+          }
+          if (detected) {
+            fbApiKeyInput.value = detected.apiKey || '';
+            fbAuthDomainInput.value = detected.authDomain || '';
+            fbProjectIdInput.value = detected.projectId || '';
+            fbStorageBucketInput.value = detected.storageBucket || '';
+            fbAppIdInput.value = detected.appId || '';
+          }
+        }
+
+        const cfg = getFirebaseConfigFromInputs();
+        if (!cfg) {
+          updateFirebaseStatusUI(false, '⚠️ Pega tu bloque firebaseConfig completo de Firebase Console (debe incluir apiKey y projectId).');
+          showToast('No se detectó apiKey y projectId en el texto pegado');
+          return;
+        }
+
+        const ok = initFirebaseConnection(cfg);
+        if (ok) {
+          saveSettingsToStorage();
+          showToast(`🔥 Firebase «${cfg.projectId}» detectado y conectado ✅`);
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🤖 Auto-Detectar y Conectar Firebase';
+      }
+    });
+
+    document.getElementById('clear-firebase-btn').addEventListener('click', () => {
+      firebaseRawInput.value = '';
+      fbApiKeyInput.value = '';
+      fbAuthDomainInput.value = '';
+      fbProjectIdInput.value = '';
+      fbStorageBucketInput.value = '';
+      fbAppIdInput.value = '';
+      firebaseDb = null;
+      firebaseStorage = null;
+      updateFirebaseStatusUI(false);
+      saveSettingsToStorage();
+      showToast('Configuración de Firebase limpiada');
+    });
+
+    // Sincronización INMEDIATA hacia el Espejo al editar cualquier personalización
+    [
+      themeSelect, attractStyleSelect, mirrorCheckbox, aiFramingCheckbox,
+      aiHudCheckbox, confettiCheckbox, videoGreetingCheckbox, invisibleAdminCheckbox
+    ].forEach(el => {
+      if (el) el.addEventListener('change', () => {
+        applyThemeAndSettingsUI();
+        saveSettingsToStorage();
+      });
+    });
+
+    [
+      welcomeBadgeInput, welcomeCtaInput, eventTitleInput,
+      eventSubtitleInput, welcomeNoteInput
+    ].forEach(el => {
+      if (el) el.addEventListener('input', () => {
+        applyThemeAndSettingsUI();
+      });
     });
 
     // Presets rápidos de evento
@@ -5917,6 +7375,20 @@
           }
         } else if (type === 'captureResponse' && payload.reqId && pendingRemoteCaptureResolvers[payload.reqId]) {
           pendingRemoteCaptureResolvers[payload.reqId](payload);
+        } else if (type === 'videoGreetingRecorded' && payload && payload.blob) {
+          clearInterval(videoRecInterval);
+          videoRecInterval = null;
+          isRemoteMirrorRecording = false;
+          videoRecDot.className = 'inline-block w-3 h-3 rounded-full bg-neutral-500';
+          videoRecordToggleBtn.textContent = '🔴 Grabar Saludo';
+          videoRecStatus.textContent = '¡Video-Saludo recibido desde el Espejo! ✅';
+          if (pendingVideoUrl) {
+            try { URL.revokeObjectURL(pendingVideoUrl); } catch (e) {}
+          }
+          pendingVideoBlob = payload.blob;
+          pendingVideoUrl = URL.createObjectURL(pendingVideoBlob);
+          recordedGreetingPlayer.src = pendingVideoUrl;
+          videoPreviewModal.classList.remove('hidden');
         }
         return;
       }
@@ -5942,6 +7414,7 @@
           if (typeof payload.aiFraming === 'boolean') aiFramingCheckbox.checked = payload.aiFraming;
           if (typeof payload.aiHud === 'boolean') aiHudCheckbox.checked = payload.aiHud;
           if (typeof payload.confettiEnabled === 'boolean') confettiCheckbox.checked = payload.confettiEnabled;
+          if (typeof payload.videoGreetingEnabled === 'boolean') videoGreetingCheckbox.checked = payload.videoGreetingEnabled;
           if (typeof payload.deviceId === 'string') preferredCameraId = payload.deviceId;
           if (typeof payload.cameraLabel === 'string') preferredCameraLabel = payload.cameraLabel;
           if (payload.customBgDataUrl !== undefined) customBgDataUrl = payload.customBgDataUrl;
@@ -5955,17 +7428,39 @@
           if (payload.ringLight) applyRingLightMode(payload.ringLight);
           applyThemeAndSettingsUI();
         } else if (type === 'screen') {
-          if (payload.screenId === 'attract-screen' || payload.screenId === 'result-screen') {
+          if (payload.screenId === 'attract-screen') {
+            stopMirrorQuickShowcase();
             isCameraActive = false;
+            isVideoGreetingMode = false;
+            clearInterval(mirrorRemoteVideoRecTimer);
+            if (mediaRecorder && mediaRecorder.state === 'recording') {
+              try { mediaRecorder.stop(); } catch (e) {}
+            }
             countdownDisplay.textContent = '';
             stopMirrorPreviewStreamToTouch();
             stopLiveAiTracking();
             stopVideoStream();
             switchScreen(attractScreen);
+          } else if (payload.screenId === 'result-screen') {
+            isCameraActive = false;
+            isVideoGreetingMode = false;
+            clearInterval(mirrorRemoteVideoRecTimer);
+            countdownDisplay.textContent = '';
+            stopMirrorPreviewStreamToTouch();
+            stopLiveAiTracking();
+            stopVideoStream();
+            // Dejar espacio para la vista rápida (mirrorShowcase); si no llega, vuelve a inicio
+            switchScreen(attractScreen);
+          }
+        } else if (type === 'mirrorShowcase') {
+          if (payload && Array.isArray(payload.slides)) {
+            playMirrorQuickShowcase(payload.slides);
           }
         } else if (type === 'cameraOpen') {
+          stopMirrorQuickShowcase();
           updateDualSyncStatusUI(true);
           isCameraActive = true;
+          isVideoGreetingMode = false;
           countdownDisplay.textContent = '';
           if (typeof payload.mirror === 'boolean') {
             mirrorCheckbox.checked = payload.mirror;
@@ -5987,6 +7482,91 @@
           refreshLiveSceneCanvas();
           startLiveAiTracking();
           startMirrorPreviewStreamToTouch();
+        } else if (type === 'videoGreetingOpen') {
+          stopMirrorQuickShowcase();
+          updateDualSyncStatusUI(true);
+          isCameraActive = true;
+          isVideoGreetingMode = true;
+          stopLiveAiTracking();
+          countdownDisplay.textContent = '';
+          if (typeof payload.mirror === 'boolean') {
+            mirrorCheckbox.checked = payload.mirror;
+            video.classList.toggle('mirrored', mirrorCheckbox.checked);
+          }
+          if (payload.deviceId) preferredCameraId = payload.deviceId;
+          if (payload.cameraLabel) preferredCameraLabel = payload.cameraLabel;
+          if (payload.ringLight) applyRingLightMode(payload.ringLight);
+          video.style.filter = 'none';
+          overlayMessage.textContent = '🎥 ¡Deja tu Video-Saludo!';
+          overlaySubmessage.textContent = 'Mira al espejo y toca «Grabar Saludo» en la pantalla táctil (15s)';
+          aiStatusText.textContent = '🎥 Video-Saludo listo en Espejo';
+          switchScreen(cameraScreen);
+
+          stopVideoStream();
+          try {
+            const devId = preferredCameraId || cameraSelect.value || '';
+            currentStream = await navigator.mediaDevices.getUserMedia({
+              video: devId
+                ? { deviceId: { ideal: devId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+                : { width: { ideal: 1280 }, height: { ideal: 720 } },
+              audio: true
+            });
+            demoMode = false;
+            video.srcObject = currentStream;
+            await video.play();
+          } catch (err) {
+            await startVideoStream();
+          }
+          startMirrorPreviewStreamToTouch();
+        } else if (type === 'videoGreetingStart') {
+          if (!currentStream || typeof MediaRecorder === 'undefined') return;
+          try {
+            recordedChunks = [];
+            mediaRecorder = new MediaRecorder(currentStream);
+            mediaRecorder.ondataavailable = (ev) => {
+              if (ev.data && ev.data.size > 0) recordedChunks.push(ev.data);
+            };
+            mediaRecorder.onstop = () => {
+              clearInterval(mirrorRemoteVideoRecTimer);
+              countdownDisplay.textContent = '';
+              if (!recordedChunks.length || !isVideoGreetingMode) return;
+              const blob = new Blob(recordedChunks, { type: 'video/webm' });
+              overlayMessage.textContent = '✅ ¡Video-Saludo capturado!';
+              overlaySubmessage.textContent = 'Revísalo y guárdalo en la pantalla táctil';
+              sendDualSync('videoGreetingRecorded', { blob }, { heavy: true });
+            };
+            mediaRecorder.start();
+            let secsLeft = 15;
+            overlayMessage.textContent = '🔴 GRABANDO VIDEO-SALUDO';
+            overlaySubmessage.textContent = '¡Habla con alegría mirando al espejo!';
+            countdownDisplay.textContent = `00:${secsLeft}`;
+            clearInterval(mirrorRemoteVideoRecTimer);
+            mirrorRemoteVideoRecTimer = setInterval(() => {
+              secsLeft--;
+              countdownDisplay.textContent = `00:${String(Math.max(0, secsLeft)).padStart(2, '0')}`;
+              if (secsLeft <= 0 && mediaRecorder && mediaRecorder.state === 'recording') {
+                mediaRecorder.stop();
+              }
+            }, 1000);
+          } catch (e) {}
+        } else if (type === 'videoGreetingStop') {
+          clearInterval(mirrorRemoteVideoRecTimer);
+          countdownDisplay.textContent = '';
+          if (mediaRecorder && mediaRecorder.state === 'recording') {
+            try { mediaRecorder.stop(); } catch (e) {}
+          }
+        } else if (type === 'videoGreetingClose') {
+          clearInterval(mirrorRemoteVideoRecTimer);
+          isCameraActive = false;
+          isVideoGreetingMode = false;
+          countdownDisplay.textContent = '';
+          if (mediaRecorder && mediaRecorder.state === 'recording') {
+            try { mediaRecorder.stop(); } catch (e) {}
+          }
+          stopMirrorPreviewStreamToTouch();
+          stopLiveAiTracking();
+          stopVideoStream();
+          switchScreen(attractScreen);
         } else if (type === 'captureRequest') {
           if (payload.filterId) currentLiveFilterId = payload.filterId;
           if (payload.arPropId) currentArPropId = payload.arPropId;
@@ -6036,6 +7616,10 @@
       if (isMirrorDisplayRole) {
         document.body.classList.add('dual-mirror-role');
         dualRoleBadge.classList.remove('hidden');
+        if (mirrorFullscreenBtn) {
+          mirrorFullscreenBtn.classList.remove('hidden');
+          updateMirrorFullscreenBtnUI();
+        }
         updateDualSyncStatusUI(false);
       }
 
@@ -6070,113 +7654,6 @@
       } else {
         // Detectar si ya existe una ventana de espejo abierta en otra pestaña
         sendDualSync('ping', {});
-      }
-    }
-
-    function initDualSyncChannels() {
-      if (isMirrorDisplayRole) {
-        document.body.classList.add('dual-mirror-role');
-        dualRoleBadge.classList.remove('hidden');
-      }
-      if (!dualChannel) return;
-
-      dualChannel.onmessage = async (ev) => {
-        const { type, payload, sender } = ev.data || {};
-
-        // Mensajes recibidos por la Pantalla Táctil (Controlador) desde el Espejo
-        if (!isMirrorDisplayRole && sender === 'mirror') {
-          if (type === 'mirrorReady') {
-            isRemoteDualConnected = true;
-            if (isCameraActive && dualMirrorCameraCheckbox.checked) {
-              aiStatusText.textContent = '🪞 Espejo conectado y cámara lista ✅';
-            }
-          } else if (type === 'previewFrame') {
-            isRemoteDualConnected = true;
-            if (dualRemotePreview && !dualRemotePreview.classList.contains('hidden')) {
-              dualRemotePreview.src = payload.frame;
-            }
-            if (payload.aiText) aiStatusText.textContent = payload.aiText;
-            if (payload.faceCount && payload.faceCount > sessionMaxFacesDetected) {
-              sessionMaxFacesDetected = payload.faceCount;
-            }
-          } else if (type === 'captureResponse' && payload.reqId && pendingRemoteCaptureResolvers[payload.reqId]) {
-            pendingRemoteCaptureResolvers[payload.reqId](payload);
-          }
-          return;
-        }
-
-        // Mensajes recibidos por la Pantalla Espejo (?role=mirror) desde la Pantalla Táctil
-        if (isMirrorDisplayRole && sender === 'touch') {
-          if (type === 'screen') {
-            if (payload.screenId === 'attract-screen' || payload.screenId === 'result-screen') {
-              isCameraActive = false;
-              stopMirrorPreviewStreamToTouch();
-              stopLiveAiTracking();
-              stopVideoStream();
-              switchScreen(attractScreen);
-            }
-          } else if (type === 'cameraOpen') {
-            isCameraActive = true;
-            countdownDisplay.textContent = '';
-            if (payload.filterId) {
-              currentLiveFilterId = payload.filterId;
-              video.style.filter = getFilterCss(currentLiveFilterId);
-            }
-            if (payload.arPropId) currentArPropId = payload.arPropId;
-            if (payload.sceneId) currentSceneId = payload.sceneId;
-            switchScreen(cameraScreen);
-            await startVideoStream();
-            refreshLiveSceneCanvas();
-            startLiveAiTracking();
-            startMirrorPreviewStreamToTouch();
-            sendDualSync('mirrorReady', {});
-          } else if (type === 'captureRequest') {
-            if (payload.filterId) currentLiveFilterId = payload.filterId;
-            if (payload.arPropId) currentArPropId = payload.arPropId;
-            if (payload.sceneId) currentSceneId = payload.sceneId;
-            const photoObj = captureCurrentFrame(payload.slotIndex || 0);
-            const dataUrl = photoObj.canvas.toDataURL('image/jpeg', 0.92);
-            sendDualSync('captureResponse', {
-              reqId: payload.reqId,
-              dataUrl,
-              faceBox: photoObj.faceBox,
-              faceCount: lastDetectedFaces.length || 1
-            });
-          } else if (type === 'prompt') {
-            overlayMessage.textContent = payload.title || '';
-            overlaySubmessage.textContent = payload.sub || '';
-          } else if (type === 'countdown') {
-            countdownDisplay.textContent = payload.text || '';
-          } else if (type === 'flash') {
-            countdownDisplay.textContent = '📸';
-            triggerFlash();
-            setTimeout(() => { countdownDisplay.textContent = ''; }, 700);
-          } else if (type === 'liveFilter') {
-            currentLiveFilterId = payload.filterId || 'none';
-            video.style.filter = getFilterCss(currentLiveFilterId);
-          } else if (type === 'arProp') {
-            currentArPropId = payload.propId || 'none';
-            drawAiHudOverlay(lastDetectedFaces);
-          } else if (type === 'scene') {
-            currentSceneId = payload.sceneId || 'none';
-            refreshLiveSceneCanvas();
-          } else if (type === 'selectCamera') {
-            if (payload.deviceId) {
-              preferredCameraId = payload.deviceId;
-              preferredCameraLabel = payload.label || '';
-              await syncCameraListUI(payload.deviceId);
-              if (isCameraActive) await startVideoStream();
-            }
-          } else if (type === 'ringLight') {
-            applyRingLightMode(payload.mode || 'off');
-          } else if (type === 'celebrate') {
-            launchCelebrationConfetti();
-          }
-        }
-      };
-
-      if (isMirrorDisplayRole) {
-        sendDualSync('mirrorReady', {});
       }
     }
 
@@ -6276,7 +7753,8 @@
     geminiApiKeyInput.addEventListener('input', updateApiKeyStatusText);
 
     document.getElementById('test-api-key-btn').addEventListener('click', async () => {
-      const key = geminiApiKeyInput.value.trim();
+      const key = cleanGeminiApiKey(geminiApiKeyInput.value);
+      geminiApiKeyInput.value = key;
       if (!key) {
         showToast('Pega primero tu API Key de Gemini para probarla');
         return;
@@ -6285,24 +7763,18 @@
       btn.textContent = '⏳ Probando...';
       btn.disabled = true;
       try {
-        const res = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [{ parts: [{ text: 'Responde únicamente con la palabra OK' }] }],
-              generationConfig: { maxOutputTokens: 10 }
-            })
-          }
+        const result = await callGeminiWithAutoModel(
+          key,
+          [{ text: 'Responde únicamente con la palabra OK' }],
+          60
         );
-        if (res.ok) {
+        if (result.ok) {
           saveSettingsToStorage();
-          apiKeyStatus.textContent = '✅ Conexión exitosa con Gemini Vision. Lista para elogiar accesorios y prendas.';
+          apiKeyStatus.textContent = `✅ Conexión exitosa con Gemini (${result.model}). Lista para elogiar accesorios, prendas y detectar Firebase.`;
           apiKeyStatus.className = 'text-[11px] text-emerald-400';
-          showToast('✅ API Key válida y funcionando');
+          showToast(`✅ API Key válida (${result.model})`);
         } else {
-          apiKeyStatus.textContent = '❌ La API Key fue rechazada o no tiene permisos. Se usará IA local de respaldo.';
+          apiKeyStatus.textContent = `❌ ${result.error || 'La API Key fue rechazada o no tiene permisos.'} Se usará IA local de respaldo.`;
           apiKeyStatus.className = 'text-[11px] text-red-400';
           showToast('❌ Error al validar API Key');
         }
@@ -6320,7 +7792,16 @@
       settingsModal.classList.add('hidden');
     });
 
-    document.getElementById('fullscreen-btn').addEventListener('click', () => {
+    function updateMirrorFullscreenBtnUI() {
+      if (!mirrorFullscreenBtn) return;
+      const inFs = Boolean(document.fullscreenElement);
+      mirrorFullscreenBtn.classList.toggle('is-fullscreen', inFs);
+      mirrorFullscreenBtn.innerHTML = inFs
+        ? '<span>↙</span> <span>Salir</span>'
+        : '<span>🖥️</span> <span>Pantalla Completa</span>';
+    }
+
+    function toggleFullscreenMode() {
       if (!document.fullscreenElement) {
         document.documentElement.requestFullscreen().catch(() => {
           showToast('Tu navegador restringió pantalla completa en este modo');
@@ -6328,24 +7809,50 @@
       } else {
         document.exitFullscreen().catch(() => {});
       }
-    });
+    }
+
+    document.addEventListener('fullscreenchange', updateMirrorFullscreenBtnUI);
+    if (mirrorFullscreenBtn) {
+      mirrorFullscreenBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleFullscreenMode();
+      });
+    }
+    document.getElementById('fullscreen-btn').addEventListener('click', toggleFullscreenMode);
+    document.getElementById('fullscreen-top-btn').addEventListener('click', toggleFullscreenMode);
 
     // =========================================================================
     // 13. INICIALIZACIÓN INMEDIATA AL ESTAR LISTO EL DOM
     // =========================================================================
-    function bootMirrorBooth() {
+    async function bootMirrorBooth() {
       const safeRun = (fn) => {
         try { fn(); } catch (err) { console.error('Error en inicialización:', err); }
       };
       safeRun(loadSettingsFromStorage);
+      safeRun(loadAvailableSystemVoices);
+      setTimeout(() => safeRun(loadAvailableSystemVoices), 600);
+      setTimeout(() => safeRun(loadAvailableSystemVoices), 1800);
+
+      // Si se abrió desde el QR privado de un invitado, mostrar solo su Portal Privado
+      const isGuestPortal = await checkAndRunGuestPortalMode();
+      if (isGuestPortal) return;
+
       safeRun(initSparkles);
       safeRun(animateSparkles);
       safeRun(buildFilterBars);
       safeRun(() => renderStickerTray('party'));
       safeRun(applyThemeAndSettingsUI);
       safeRun(initDualSyncChannels);
+      safeRun(() => restoreLocalFolderHandle());
       safeRun(() => populateCameras(true));
       safeRun(initFaceAI);
+
+      // Inicializar Firebase automáticamente si ya había configuración guardada
+      setTimeout(() => {
+        if (getFirebaseConfigFromInputs()) {
+          initFirebaseConnection();
+        }
+      }, 600);
 
       // Detección automática en caliente cuando conectas o desconectas una cámara USB
       if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
