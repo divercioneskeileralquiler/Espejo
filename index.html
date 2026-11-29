@@ -1,4 +1,4 @@
-
+```html
 <!DOCTYPE html>
 <html lang="es">
 <head>
@@ -171,6 +171,7 @@
     body.dual-mirror-role #operator-bar,
     body.dual-mirror-role #camera-controls-panel,
     body.dual-mirror-role #cancel-session-btn,
+    body.dual-mirror-role #switch-camera-btn,
     body.dual-mirror-role #attract-video-btn {
       display: none !important;
     }
@@ -317,10 +318,15 @@
       <!-- ZONA SUPERIOR: Fila 1 (Inicio + Estado IA) y Fila 2 (Mensaje/Pose) -->
       <div class="w-full flex flex-col items-center gap-2 shrink-0">
         <div class="w-full flex items-center justify-between gap-2">
-          <button type="button" id="cancel-session-btn" class="pointer-events-auto shrink-0 px-3.5 py-2 rounded-xl bg-black/70 hover:bg-red-600/85 text-white text-xs sm:text-sm font-bold border border-white/20 backdrop-blur-md transition">
-            ✖ Inicio
-          </button>
-          <div id="ai-status-pill" class="pointer-events-auto px-3 py-1.5 rounded-xl bg-black/70 border border-cyan-400/50 text-cyan-200 text-xs sm:text-sm font-bold backdrop-blur-md flex items-center gap-1.5 max-w-[68vw] sm:max-w-md truncate transition-opacity duration-200">
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" id="cancel-session-btn" class="pointer-events-auto shrink-0 px-3.5 py-2 rounded-xl bg-black/70 hover:bg-red-600/85 text-white text-xs sm:text-sm font-bold border border-white/20 backdrop-blur-md transition">
+              ✖ Inicio
+            </button>
+            <button type="button" id="switch-camera-btn" class="pointer-events-auto shrink-0 px-3 py-2 rounded-xl bg-black/70 hover:bg-amber-400 hover:text-black text-amber-300 text-xs sm:text-sm font-bold border border-amber-400/40 backdrop-blur-md transition" title="Cambiar entre cámara principal de la PC y cámara externa USB">
+              🔄 Cámara
+            </button>
+          </div>
+          <div id="ai-status-pill" class="pointer-events-auto px-3 py-1.5 rounded-xl bg-black/70 border border-cyan-400/50 text-cyan-200 text-xs sm:text-sm font-bold backdrop-blur-md flex items-center gap-1.5 max-w-[60vw] sm:max-w-md truncate transition-opacity duration-200">
             <span class="shrink-0">🤖</span> <span id="ai-status-text" class="truncate">Iniciando IA de encuadre...</span>
           </div>
         </div>
@@ -939,10 +945,16 @@
           <h3 class="text-xs uppercase tracking-wider text-amber-400 font-extrabold">🤖 Inteligencia Artificial, Cámara y Sistema</h3>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label class="block text-xs font-semibold text-neutral-300 mb-1">Cámara (Webcam / DSLR):</label>
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <label for="camera-select" class="block text-xs font-semibold text-neutral-300">Cámara (PC / USB Externa / DSLR):</label>
+                <button type="button" id="refresh-cameras-btn" class="text-[11px] bg-amber-400/20 hover:bg-amber-400/35 border border-amber-400/50 text-amber-300 font-bold px-2 py-0.5 rounded-lg transition shrink-0">
+                  🔄 Detectar USB
+                </button>
+              </div>
               <select id="camera-select" class="w-full bg-black border border-neutral-700 rounded-xl px-3 py-2 text-sm text-white focus:border-amber-400 focus:outline-none">
                 <option value="">Detectando cámaras...</option>
               </select>
+              <p id="camera-diag-status" class="text-[11px] text-neutral-400 mt-1">Buscando cámara principal y cámaras USB...</p>
             </div>
             <div>
               <label class="block text-xs font-semibold text-neutral-300 mb-1">Segundos de Cuenta Regresiva:</label>
@@ -1875,6 +1887,9 @@
     const overlayUploadInput = document.getElementById('overlay-upload-input');
     const overlayStatus = document.getElementById('overlay-status');
     const cameraSelect = document.getElementById('camera-select');
+    const refreshCamerasBtn = document.getElementById('refresh-cameras-btn');
+    const cameraDiagStatus = document.getElementById('camera-diag-status');
+    const switchCameraBtn = document.getElementById('switch-camera-btn');
     const timerInput = document.getElementById('timer-input');
     const qrUrlInput = document.getElementById('qr-url-input');
     const pinSettingInput = document.getElementById('pin-setting-input');
@@ -1902,6 +1917,9 @@
     // Estado de la aplicación
     const TOTAL_PHOTOS = 3;
     let currentStream = null;
+    let availableCameras = [];
+    let preferredCameraId = '';
+    let preferredCameraLabel = '';
     let demoMode = false;
     let isCameraActive = false;
     let isCountingDown = false;
@@ -2385,6 +2403,8 @@
           cloudinaryCloud: cloudinaryCloudInput.value.trim(),
           cloudinaryPreset: cloudinaryPresetInput.value.trim(),
           dualMirrorCamera: dualMirrorCameraCheckbox.checked,
+          preferredCameraId: cameraSelect.value || preferredCameraId || '',
+          preferredCameraLabel: preferredCameraLabel || '',
           paperCount: parseInt(paperCountInput.value, 10) || 0,
           printsUsed: printsUsedCount
         };
@@ -2435,6 +2455,8 @@
         if (typeof d.cloudinaryCloud === 'string') cloudinaryCloudInput.value = d.cloudinaryCloud;
         if (typeof d.cloudinaryPreset === 'string') cloudinaryPresetInput.value = d.cloudinaryPreset;
         if (typeof d.dualMirrorCamera === 'boolean') dualMirrorCameraCheckbox.checked = d.dualMirrorCamera;
+        if (typeof d.preferredCameraId === 'string') preferredCameraId = d.preferredCameraId;
+        if (typeof d.preferredCameraLabel === 'string') preferredCameraLabel = d.preferredCameraLabel;
         if (typeof d.paperCount === 'number') paperCountInput.value = d.paperCount;
         if (typeof d.printsUsed === 'number') printsUsedCount = d.printsUsed;
       } catch (e) {}
@@ -2509,121 +2531,227 @@
     }
 
     // =========================================================================
-    // 6. PARTÍCULAS BRILLANTES EN PANTALLA DE INICIO
+    // 7. GESTIÓN DE CÁMARA (PC PRINCIPAL + EXTERNA USB/DSLR) E IA FACIAL
     // =========================================================================
-    function resizeSparklesCanvas() {
-      sparklesCanvas.width = window.innerWidth;
-      sparklesCanvas.height = window.innerHeight;
+    function setCameraDiag(msg, tone = 'neutral') {
+      if (!cameraDiagStatus) return;
+      cameraDiagStatus.textContent = msg;
+      const toneClass = tone === 'ok'
+        ? 'text-[11px] text-emerald-400 mt-1'
+        : tone === 'error'
+          ? 'text-[11px] text-amber-300 mt-1'
+          : 'text-[11px] text-neutral-400 mt-1';
+      cameraDiagStatus.className = toneClass;
     }
 
-    function initSparkles() {
-      resizeSparklesCanvas();
-      sparkles = [];
-      for (let i = 0; i < 42; i++) {
-        sparkles.push({
-          x: Math.random() * sparklesCanvas.width,
-          y: Math.random() * sparklesCanvas.height,
-          r: Math.random() * 2.6 + 0.8,
-          vy: -(Math.random() * 0.45 + 0.15),
-          vx: (Math.random() - 0.5) * 0.25,
-          alpha: Math.random() * 0.7 + 0.2,
-          dir: Math.random() > 0.5 ? 0.012 : -0.012
-        });
+    function describeCameraError(err) {
+      if (!window.isSecureContext) {
+        return 'Requiere abrir en HTTPS o http://localhost (no con archivo suelto file:// ni HTTP sin candado).';
       }
+      const name = err?.name || '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        return 'Permiso de cámara bloqueado: toca el candado junto a la URL del navegador y permite Cámara.';
+      }
+      if (name === 'NotReadableError' || name === 'TrackStartError') {
+        return 'La cámara está ocupada por otra app (Zoom, OBS, Teams o Cámara de Windows). Ciérrala y reintenta.';
+      }
+      if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        return 'No se detectó cámara conectada. Verifica el cable USB y presiona «🔄 Detectar USB».';
+      }
+      if (name === 'OverconstrainedError') {
+        return 'La cámara USB no soportó esa resolución; probando perfil compatible...';
+      }
+      return 'No se pudo abrir la cámara. Verifica permisos del navegador y conexión USB.';
     }
 
-    function animateSparkles() {
-      if (!attractScreen.classList.contains('hidden')) {
-        spCtx.clearRect(0, 0, sparklesCanvas.width, sparklesCanvas.height);
-        const theme = THEMES[themeSelect.value] || THEMES.gold;
-        sparkles.forEach(p => {
-          p.x += p.vx;
-          p.y += p.vy;
-          p.alpha += p.dir;
-          if (p.alpha > 0.9 || p.alpha < 0.12) p.dir *= -1;
-          if (p.y < -10) {
-            p.y = sparklesCanvas.height + 10;
-            p.x = Math.random() * sparklesCanvas.width;
-          }
-          spCtx.beginPath();
-          spCtx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-          spCtx.fillStyle = theme.particleColor;
-          spCtx.globalAlpha = Math.max(0, Math.min(1, p.alpha));
-          spCtx.fill();
-        });
-        spCtx.globalAlpha = 1;
-      }
-      requestAnimationFrame(animateSparkles);
+    function formatCameraLabel(dev, idx) {
+      const raw = (dev.label || '').trim();
+      if (!raw) return `📷 Cámara ${idx + 1} (USB / Integrada)`;
+      const isExternalHint = /usb|logi|canon|sony|nikon|elgato|cam link|capture|obs|droid|iriun|c920|c922|brio|hd pro|external/i.test(raw);
+      return isExternalHint ? `🔌 ${raw}` : `💻 ${raw}`;
     }
 
-    window.addEventListener('resize', () => {
-      resizeSparklesCanvas();
-      if (isCameraActive) {
-        aiHudCanvas.width = cameraScreen.clientWidth;
-        aiHudCanvas.height = cameraScreen.clientHeight;
-        refreshLiveSceneCanvas();
-      }
-    });
+    async function syncCameraListUI(activeDeviceId = '') {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return [];
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const videoInputs = devices.filter(d => d.kind === 'videoinput');
+      availableCameras = videoInputs;
 
-    // =========================================================================
-    // 7. GESTIÓN DE CÁMARA E IA FACIAL (BLAZEFACE + CUMPLIDOS)
-    // =========================================================================
-    async function populateCameras() {
+      const prevSelected = activeDeviceId || cameraSelect.value || preferredCameraId;
+      cameraSelect.innerHTML = '';
+
+      if (videoInputs.length === 0) {
+        cameraSelect.innerHTML = '<option value="">Sin cámara detectada (toca 🔄 Detectar USB)</option>';
+        setCameraDiag('No se detectaron cámaras. Conecta tu cámara USB o revisa permisos en Windows.', 'error');
+        return [];
+      }
+
+      videoInputs.forEach((dev, idx) => {
+        const opt = document.createElement('option');
+        opt.value = dev.deviceId;
+        opt.dataset.rawLabel = dev.label || '';
+        opt.textContent = formatCameraLabel(dev, idx);
+        cameraSelect.appendChild(opt);
+      });
+
+      // Restaurar cámara elegida por ID o por nombre (útil si el puerto USB cambió)
+      let matched = videoInputs.find(d => d.deviceId && d.deviceId === prevSelected);
+      if (!matched && preferredCameraLabel) {
+        matched = videoInputs.find(d => d.label && d.label === preferredCameraLabel);
+      }
+      if (matched) {
+        cameraSelect.value = matched.deviceId;
+        preferredCameraId = matched.deviceId;
+        preferredCameraLabel = matched.label || preferredCameraLabel;
+      } else if (videoInputs[0]) {
+        cameraSelect.value = videoInputs[0].deviceId;
+        preferredCameraId = videoInputs[0].deviceId;
+        preferredCameraLabel = videoInputs[0].label || '';
+      }
+
+      const labelsReady = videoInputs.some(d => Boolean(d.label));
+      setCameraDiag(
+        labelsReady
+          ? `✅ ${videoInputs.length} ${videoInputs.length === 1 ? 'cámara lista' : 'cámaras detectadas (PC / USB)'}.`
+          : `⚠️ ${videoInputs.length} cámara(s) vista(s). Toca «🔄 Detectar USB» para conceder permiso y ver nombres.`,
+        labelsReady ? 'ok' : 'neutral'
+      );
+
+      if (switchCameraBtn) {
+        switchCameraBtn.textContent = videoInputs.length > 1
+          ? `🔄 Cámara (${videoInputs.length})`
+          : '🔄 Reintentar Cam';
+      }
+      return videoInputs;
+    }
+
+    async function populateCameras(requestPermission = true) {
       if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
         demoMode = true;
-        cameraSelect.innerHTML = '<option value="">Modo Simulación (Navegador sin cámara)</option>';
+        cameraSelect.innerHTML = '<option value="">Navegador sin acceso a cámara</option>';
+        setCameraDiag(describeCameraError({}), 'error');
         return;
       }
-      try {
-        const tempStream = await navigator.mediaDevices.getUserMedia({ video: true });
-        tempStream.getTracks().forEach(t => t.stop());
 
-        const devices = await navigator.mediaDevices.enumerateDevices();
-        const videoInputs = devices.filter(d => d.kind === 'videoinput');
-        cameraSelect.innerHTML = '';
-
-        if (videoInputs.length === 0) {
-          demoMode = true;
-          cameraSelect.innerHTML = '<option value="">Modo Simulación (Sin cámara detectada)</option>';
-          return;
+      // Paso 1: Si no hay un stream activo y se solicita permiso, pedir acceso breve para desbloquear nombres de cámaras PC y USB
+      if (requestPermission && !currentStream && navigator.mediaDevices.getUserMedia) {
+        try {
+          const tempStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          tempStream.getTracks().forEach(t => t.stop());
+          demoMode = false;
+        } catch (err) {
+          // No bloquear la enumeración: aún pueden listarse dispositivos USB o reintentarse al pulsar Tomar Foto
+          setCameraDiag(describeCameraError(err), 'error');
         }
+      }
 
-        demoMode = false;
-        videoInputs.forEach((dev, idx) => {
-          const opt = document.createElement('option');
-          opt.value = dev.deviceId;
-          opt.textContent = dev.label || `Cámara ${idx + 1}`;
-          cameraSelect.appendChild(opt);
-        });
+      try {
+        const list = await syncCameraListUI();
+        if (list.length > 0) {
+          demoMode = false;
+        }
       } catch (err) {
         demoMode = true;
-        cameraSelect.innerHTML = '<option value="">Modo Simulación (Permiso denegado o sin cámara)</option>';
+        cameraSelect.innerHTML = '<option value="">Error al listar cámaras (toca 🔄 Detectar USB)</option>';
+        setCameraDiag(describeCameraError(err), 'error');
       }
+    }
+
+    async function tryOpenCameraWithFallback(selectedId) {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error('MediaDevicesNoDisponible');
+      }
+
+      const attempts = [];
+      if (selectedId) {
+        // 1) Cámara específica (PC o USB) en Full HD ideal
+        attempts.push({
+          video: { deviceId: { exact: selectedId }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+          audio: false
+        });
+        // 2) Cámara específica en perfil universal (evita OverconstrainedError en webcams USB)
+        attempts.push({
+          video: { deviceId: { exact: selectedId } },
+          audio: false
+        });
+        // 3) Preferencia suave por si cambió el ID al reconectar el cable USB
+        attempts.push({
+          video: { deviceId: { ideal: selectedId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false
+        });
+      }
+      // 4) Respaldo general: cualquier cámara disponible (principal o externa USB)
+      attempts.push({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
+      });
+      attempts.push({ video: true, audio: false });
+
+      let lastErr = null;
+      for (const constraints of attempts) {
+        try {
+          return await navigator.mediaDevices.getUserMedia(constraints);
+        } catch (err) {
+          lastErr = err;
+          // Si el usuario denegó el permiso explícitamente, no insistir en bucle
+          if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) {
+            throw err;
+          }
+        }
+      }
+      throw lastErr || new Error('NoSePudoAbrirCamara');
     }
 
     async function startVideoStream() {
       stopVideoStream();
-      if (demoMode) {
-        aiStatusText.textContent = 'Modo demostración (sin cámara física)';
-        return;
-      }
       try {
-        const selectedId = cameraSelect.value;
-        const constraints = {
-          video: {
-            deviceId: selectedId ? { exact: selectedId } : undefined,
-            width: { ideal: 1920 },
-            height: { ideal: 1080 }
-          },
-          audio: false
-        };
-        currentStream = await navigator.mediaDevices.getUserMedia(constraints);
+        const selectedId = cameraSelect.value || preferredCameraId || '';
+        currentStream = await tryOpenCameraWithFallback(selectedId);
+        demoMode = false;
         video.srcObject = currentStream;
         await video.play();
+
+        // Actualizar selector con los nombres reales de todas las cámaras PC y USB sin cortar el video activo
+        const activeTrack = currentStream.getVideoTracks()[0];
+        const activeSettings = activeTrack && activeTrack.getSettings ? activeTrack.getSettings() : {};
+        await syncCameraListUI(activeSettings.deviceId || selectedId);
+        if (activeTrack && activeTrack.label) {
+          preferredCameraLabel = activeTrack.label;
+          aiStatusText.textContent = `📷 ${activeTrack.label}`;
+        }
       } catch (err) {
         demoMode = true;
-        aiStatusText.textContent = 'Modo demostración visual';
-        showToast('Usando modo simulación (conecta o permite tu cámara para captura real)');
+        const reason = describeCameraError(err);
+        aiStatusText.textContent = 'Modo simulación (sin acceso a cámara)';
+        setCameraDiag(reason, 'error');
+        showToast(reason, 5000);
+      }
+    }
+
+    async function switchToNextCamera() {
+      if (isCountingDown) return;
+      await syncCameraListUI(cameraSelect.value);
+      if (availableCameras.length <= 1) {
+        // Si solo ve 0 o 1 cámara, forzar re-escaneo USB y reintento de conexión real
+        await populateCameras(true);
+        await startVideoStream();
+        showToast(demoMode ? 'No se encontró otra cámara USB conectada' : 'Cámara reconectada ✅');
+        return;
+      }
+
+      const currentIdx = availableCameras.findIndex(d => d.deviceId === cameraSelect.value);
+      const nextCam = availableCameras[(currentIdx + 1) % availableCameras.length];
+      cameraSelect.value = nextCam.deviceId;
+      preferredCameraId = nextCam.deviceId;
+      preferredCameraLabel = nextCam.label || '';
+      saveSettingsToStorage();
+
+      if (!isMirrorDisplayRole && dualMirrorCameraCheckbox.checked) {
+        sendDualSync('selectCamera', { deviceId: nextCam.deviceId, label: nextCam.label || '' });
+        showToast(`Cambiando cámara en Espejo: ${formatCameraLabel(nextCam, 0)}`);
+      } else {
+        await startVideoStream();
+        showToast(`Cámara activa: ${formatCameraLabel(nextCam, 0)}`);
       }
     }
 
@@ -3663,13 +3791,16 @@
       switchScreen(cameraScreen);
 
       stopVideoStream();
-      if (!demoMode && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
         try {
-          const selectedId = cameraSelect.value;
+          const selectedId = cameraSelect.value || preferredCameraId || '';
           currentStream = await navigator.mediaDevices.getUserMedia({
-            video: { deviceId: selectedId ? { exact: selectedId } : undefined, width: { ideal: 1280 }, height: { ideal: 720 } },
+            video: selectedId
+              ? { deviceId: { ideal: selectedId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+              : { width: { ideal: 1280 }, height: { ideal: 720 } },
             audio: true
           });
+          demoMode = false;
           video.srcObject = currentStream;
           await video.play();
         } catch (err) {
@@ -4847,12 +4978,40 @@
       handleTakePhotoClick();
     });
 
-    // Aro de luz virtual en cámara
-    ringLightBtn.addEventListener('click', (e) => {
+    switchCameraBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const order = ['off', 'warm', 'cool', 'neon'];
-      const next = order[(order.indexOf(ringLightMode) + 1) % order.length];
-      applyRingLightMode(next);
+      switchToNextCamera();
+    });
+
+    refreshCamerasBtn.addEventListener('click', async () => {
+      refreshCamerasBtn.disabled = true;
+      refreshCamerasBtn.textContent = '⏳ Buscando...';
+      try {
+        await populateCameras(true);
+        if (isCameraActive && (!dualMirrorCameraCheckbox.checked || isMirrorDisplayRole)) {
+          await startVideoStream();
+        }
+        showToast(
+          availableCameras.length
+            ? `✅ ${availableCameras.length} cámara(s) detectada(s) (PC / USB)`
+            : 'No se detectó ninguna cámara. Revisa conexión USB y permisos.'
+        );
+      } finally {
+        refreshCamerasBtn.disabled = false;
+        refreshCamerasBtn.textContent = '🔄 Detectar USB';
+      }
+    });
+
+    cameraSelect.addEventListener('change', async () => {
+      const selectedOpt = cameraSelect.options[cameraSelect.selectedIndex];
+      preferredCameraId = cameraSelect.value || '';
+      preferredCameraLabel = selectedOpt?.dataset?.rawLabel || '';
+      saveSettingsToStorage();
+      sendDualSync('selectCamera', { deviceId: preferredCameraId, label: preferredCameraLabel });
+      if (isCameraActive && (!dualMirrorCameraCheckbox.checked || isMirrorDisplayRole)) {
+        await startVideoStream();
+      }
+      showToast(`Cámara seleccionada: ${selectedOpt ? selectedOpt.textContent : 'Automática'}`);
     });
 
     // Pestañas compactas en cámara (Filtros | Props AR | Escenario)
@@ -5631,6 +5790,13 @@
           } else if (type === 'scene') {
             currentSceneId = payload.sceneId || 'none';
             refreshLiveSceneCanvas();
+          } else if (type === 'selectCamera') {
+            if (payload.deviceId) {
+              preferredCameraId = payload.deviceId;
+              preferredCameraLabel = payload.label || '';
+              await syncCameraListUI(payload.deviceId);
+              if (isCameraActive) await startVideoStream();
+            }
           } else if (type === 'ringLight') {
             applyRingLightMode(payload.mode || 'off');
           } else if (type === 'celebrate') {
@@ -5804,9 +5970,20 @@
       buildFilterBars();
       renderStickerTray('party');
       applyThemeAndSettingsUI();
-      populateCameras();
+      populateCameras(true);
       initFaceAI();
       initDualSyncChannels();
+
+      // Detección automática en caliente cuando conectas o desconectas una cámara USB
+      if (navigator.mediaDevices && typeof navigator.mediaDevices.addEventListener === 'function') {
+        navigator.mediaDevices.addEventListener('devicechange', async () => {
+          const prevCount = availableCameras.length;
+          await syncCameraListUI(cameraSelect.value);
+          if (availableCameras.length !== prevCount) {
+            showToast(`🔌 Cambio en cámaras detectado (${availableCameras.length} disponibles)`, 3200);
+          }
+        });
+      }
     }
 
     if (document.readyState === 'loading') {
